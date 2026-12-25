@@ -5010,9 +5010,11 @@ bool readback_half(Image& im, const int32_t* crop, uint32_t& w2, uint32_t& h2) {
 // RECOMP_SNAPSHOT_SCREEN=1 (essai) : les instantanés montrent l'image de la fenêtre, avec ce qui se dessine par-dessus
 // celle du jeu (menu en jeu, compteur, extension « hud » des mods), copiée ici juste avant chaque présentation.
 Image g_ecran;
-void ecran_copier(VkImage fenetre) {   // `fenetre` : en TRANSFER_DST_OPTIMAL avant et après
+bool g_ecran_prete = false;   // la copie est celle de cette présentation (fenêtre réduite : il n'y en a pas)
+void ecran_copier(VkImage fenetre) {   // `fenetre` : en TRANSFER_DST_OPTIMAL avant et après ; nulle sans image d'écran
     static const bool voulu = getenv("RECOMP_SNAPSHOT_SCREEN") != nullptr;
-    if (!voulu) return;
+    g_ecran_prete = false;
+    if (!voulu || !fenetre) return;
     if (g_ecran.img && (g_ecran.w != g.scext.width || g_ecran.h != g.scext.height)) {
         vkDeviceWaitIdle(g.dev);
         vkDestroyImage(g.dev, g_ecran.img, nullptr);
@@ -5071,10 +5073,11 @@ void ecran_copier(VkImage fenetre) {   // `fenetre` : en TRANSFER_DST_OPTIMAL av
     ib[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ib[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     ib[1].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
     vkCmdPipelineBarrier2(g.cb, &di);
+    g_ecran_prete = true;
 }
 void snapshot(Image& im, uint64_t frame, const int32_t* crop) {
     uint32_t w2, h2;
-    if (!readback_half(g_ecran.img ? g_ecran : im, g_ecran.img ? nullptr : crop, w2, h2)) return;
+    if (!readback_half(g_ecran_prete ? g_ecran : im, g_ecran_prete ? nullptr : crop, w2, h2)) return;
     char path[160];
     static const char* dir = getenv("RECOMP_SNAPSHOT_DIR");   // dossier des instantanés (existant)
     if (dir) snprintf(path, sizeof path, "%s/snapshot_%06llu.png", dir, (unsigned long long)frame);
@@ -9260,7 +9263,7 @@ bool present(uint64_t texkey, uint64_t frame, const int32_t* crop) {
     // Menu en jeu (menu.h, F1), compteur d'images : par-dessus l'image du jeu, à la taille de la fenêtre. L'image
     // d'écran est en TRANSFER_DST_OPTIMAL avant et après ; rien n'est enregistré quand rien ne se montre.
     if (have) menu::vk::presenter(g.cb, idx, g.scext.width, g.scext.height);
-    if (have) ecran_copier(dst);
+    ecran_copier(dst);
     ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     ib.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     ib.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;

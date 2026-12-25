@@ -509,13 +509,14 @@ static void filtre(SarPad *p, void *user) {
         // de nouvelles, plus aucun appui n'est envoyé tant qu'il reste tenu.
         if (etat && (p->buttons & B(SAR_PAD_PLUS))) etat = 2;
         const int frais = vol && age(t, &g_pilote_ms) < PERIME;
-        if (!etat && frais) etat = 1, debut = t;
+        if (!etat && frais && !(p->buttons & B(SAR_PAD_PLUS))) etat = 1, debut = t;   // (+ : il referme le menu)
         if (etat) p->buttons &= ~(bouton | (frais ? B(SAR_PAD_A) : 0));
         if (etat == 1 && frais) {
             // Le jeu tire à l'appui, puis toutes les 0,11 s (7 images) tant que le bouton reste tenu, trois fois au
             // plus ; un appui qui tient tout entier dans ces 0,11 s est perdu, et 0,33 s de suite chargent un tir.
-            // Au plus vite : 12 images tenues, 2 relâchées, deux tirs à chaque fois, soit 8,57 par seconde.
-            static const struct { unsigned periode, tenu; } cadences[] = {{200, 100}, {133, 67}, {233, 200}};   // ms
+            // Au plus vite : tenu 190 ms, relâché 44 ms (deux lectures de la manette au moins), deux tirs à chaque fois,
+            // soit 8,55 par seconde.
+            static const struct { unsigned periode, tenu; } cadences[] = {{200, 100}, {133, 67}, {234, 190}};   // ms
             const int k = reglage(R_CADENCE);
             if ((t - debut) % cadences[k].periode < cadences[k].tenu) p->buttons |= B(SAR_PAD_A);
         }
