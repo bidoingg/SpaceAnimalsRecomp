@@ -464,8 +464,19 @@ static void sur_touches(SarCpu *c) {
 }
 
 // Les deux conditions du menu Eclipse Debug : vraies quand l'option est mise (d'après la PR 101 de SpaceAnimalsRecomp).
+// La première montre les boutons « Debug » et « Hangar » : celui-ci charge un niveau absent du jeu, et l'écran de
+// chargement ne finit jamais. Elle porte le nom du bouton qui la pose : le Hangar garde la réponse du jeu.
+static int est_hangar(uint64_t x0) {
+    static const char hangar[] = "Hangar Debug";
+    const uint64_t vm = x0 ? lire64(x0) : 0, bloc = vm ? lire64(vm + 8) : 0, nom = bloc ? lire64(bloc + 0x30) : 0;
+    if (!nom) return 0;
+    const char *s = sar_guest_ptr(nom);
+    for (int i = 0; i < 96 && s[i]; i++)
+        if (s[i] == 'H' && !strncmp(s + i, hangar, sizeof hangar - 1)) return 1;
+    return 0;
+}
 static void condition_dev(SarCpu *c) {
-    if (!reglage(R_DEV)) {
+    if (!reglage(R_DEV) || (c->pc == fonction(F_DEV_1) && est_hangar(c->x[0]))) {
         api->call_original(c);
         return;
     }
@@ -650,7 +661,8 @@ static void options(const SarUiBuilder *b, void *user) {
         changer(R_VOLUME, vol < 0 ? 0 : vol > 100 ? 100 : (int)(vol + 0.5));
     static const char *const forces[] = {"Off", "Light", "Medium", "Strong"};
     choix(b, R_SECOUSSE, "Controller kick", "A short rumble when a shot does damage, on top of the game's own rumble.", forces);
-    if (jeu && (reglage(R_MARQUEUR) || reglage(R_ABATTU))) b->canvas(b, "preview", 0, 150, apercu, NULL);
+    static const float hauteurs[] = {130, 165, 220};   // la marque d'un ennemi abattu, au plus large
+    if (jeu && (reglage(R_MARQUEUR) || reglage(R_ABATTU))) b->canvas(b, "preview", 0, hauteurs[reglage(R_TAILLE)], apercu, NULL);
 
     b->section(b, "Controls in flight");
     if (g_souris) b->text(b, SAR_UI_TONE_DIM, "The mouse controls are on: rapid fire and the right stick's moves are for a controller, and do nothing now.");
@@ -668,9 +680,8 @@ static void options(const SarUiBuilder *b, void *user) {
     bascule(b, R_BANDES, "Black bars in cutscenes", "Off: the cutscenes fill the height of the screen.");
 
     b->section(b, "Developers' hidden menu");
-    bascule(b, R_DEV, "Unlock it", "Adds the Eclipse Debug menu the developers left in the game: mission select, unlocks and cheats.");
-    if (reglage(R_DEV))
-        b->text(b, SAR_UI_TONE_WARN, "What you unlock there is written to your save. Copy your save folder first if you want to keep your own progress.");
+    bascule(b, R_DEV, "Unlock it", "Mission select, unlocks and cheats: press minus (View or Back) on the main menu or in the pause menu. "
+            "It writes to your save: copy your save folder first.");
 }
 
 static void page_du_mod(void) {

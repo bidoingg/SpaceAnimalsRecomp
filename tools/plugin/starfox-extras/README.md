@@ -15,7 +15,7 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
-| Developers' hidden menu | The Eclipse Debug menu (mission select, unlocks, cheats). It writes to your save: copy your save folder first | off |
+| Developers' hidden menu | The Eclipse Debug menu: press minus on the main menu (mission select, unlocks) or in the pause menu (cheats). It writes to your save: copy your save folder first | off |
 
 The control options work only while you fly: menus and cutscenes get the controller as it is (a rapid fire button still
 held when a menu opens does nothing until you let go). With the mouse controls on, rapid fire and the right stick's moves
@@ -47,6 +47,8 @@ The game's scripts are called through pointers, so `override_address` sees them 
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
 option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills and the reticle's position to the log.
+
+The hidden menu's "Hangar" button stays hidden: it loads a level that isn't in the game, and never ends.
 
 The hidden menu comes from pull request 101 of SpaceAnimalsRecomp (Freddy Diaz), the option for the black bars from
 DavidEscalante's fork for macOS; both GPL-3.0, like this mod.
