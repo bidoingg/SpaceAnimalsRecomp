@@ -174,9 +174,11 @@ that answers the player during play, with no menu open:
 - **Rumble.** `rumble(low, high, ms)`: the stronger of the pulse and the game's own value goes to the pads.
 - **Sound.** `sound_create` copies up to 5 s at 48 kHz (32 sounds), `sound_play` mixes up to 16 at once over the game's
   output, before the clamp: the game's volume setting applies.
-- **Cutscene bars.** `cutscene_bars(0)` leaves out the game's own black rectangles at the top and bottom of a cutscene.
-- **Engine variables.** `engine_variable` adds a line to the variables file the engine reads at start; only before the
-  game's code runs. `RECOMP_CVARS` wins.
+- **Cutscene bars.** `cutscene_bars(0)` leaves out the game's own black rectangles at the top and bottom of a cutscene,
+  as long as one plugin asks for it.
+- **Engine variables.** `engine_variable` adds a line (true, false or a number) to the variables file the engine reads
+  at start; only before the game's code runs. The runtime's own variables, `RECOMP_CVARS` and a file in
+  `romfs_override` win, and the log says which request was left out.
 
 ## UI (extension "ui", version 1)
 

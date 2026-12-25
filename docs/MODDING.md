@@ -588,7 +588,7 @@ on without it, or decline.
 | `rumble(low, high, ms)` | a pulse added to the game's own rumble; the player's rumble setting applies |
 | `sound_create(samples, frames, channels)`, `sound_play(sound, volume, pan)` | your own sounds, 48 kHz, over the game's |
 | `cutscene_bars(0 / 1)` | hides or shows the black bars of the cutscenes |
-| `engine_variable(name, value)` | an engine variable, read by the engine at start: only from `sar_plugin_init` or `on_game_loaded` |
+| `engine_variable(name, value)` | an engine variable (true, false or a number), read by the engine at start: only from `sar_plugin_init` or `on_game_loaded` |
 
 ```c
 #include "plugin/sar_hud.h"

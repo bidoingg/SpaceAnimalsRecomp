@@ -2,7 +2,7 @@
 
 A mod for SpaceAnimalsRecomp and a worked example of the plugin API: hit markers and a few options that answer common
 wishes about the game. Everything is set in **F1 > Mods > Options** (or on the start screen's MODS page) and takes
-effect at once, except where noted.
+effect at once, except where noted. The start screen has no preview of the marker; the game's menu does.
 
 | Option | What it does | At first |
 |---|---|---|
@@ -17,8 +17,9 @@ effect at once, except where noted.
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
 | Developers' hidden menu | The Eclipse Debug menu (mission select, unlocks, cheats). It writes to your save: copy your save folder first | off |
 
-The control options work only while you fly: menus and cutscenes get the controller as it is. Turn rapid fire off
-before an online match.
+The control options work only while you fly: menus and cutscenes get the controller as it is (a rapid fire button still
+held when a menu opens does nothing until you let go). With the mouse controls on, rapid fire and the right stick's moves
+do nothing: the game uses the right stick itself. Turn rapid fire off before an online match.
 
 ## Build and install
 

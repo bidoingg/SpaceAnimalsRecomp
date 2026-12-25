@@ -4,6 +4,7 @@
 // si le rappel s'est terminé sans faute. Sons et secousse : un verrou chacun, tenu le temps d'une copie.
 #include "hud_mods.h"
 
+#include "audio_out.h"
 #include "garde.h"
 #include "menu.h"
 #include "menu_ui.h"
@@ -36,6 +37,7 @@ struct Greffe {
     SarHudDrawFn dessin = nullptr;
     void* user = nullptr;
     int64_t derniere = 0;   // dernière image dessinée (fil qui présente)
+    bool ferme = false;     // faute dans son dessin, ou greffon refusé : plus rien jusqu'au prochain démarrage
 };
 std::mutex g_mx;
 Greffe g_gr[kGreffons];
@@ -44,6 +46,7 @@ std::array<std::atomic<int64_t>, kGreffons> g_fin{};   // montré jusqu'à (ms),
 template <int I>
 void on_draw_g(SarHudDrawFn f, void* user) {
     std::lock_guard<std::mutex> lk(g_mx);
+    if (g_gr[I].ferme) return;
     g_gr[I].dessin = f;
     g_gr[I].user = user;
 }
@@ -54,7 +57,7 @@ void show_g(int ms) {
         fin.store(0, std::memory_order_relaxed);
         return;
     }
-    const int64_t v = maintenant_ms() + std::min(ms, 3600 * 1000);
+    const int64_t v = maintenant_ms() + ms;
     int64_t avant = fin.load(std::memory_order_relaxed);
     while (avant < v && !fin.compare_exchange_weak(avant, v, std::memory_order_relaxed)) {}
 }
@@ -63,19 +66,23 @@ void show_g(int ms) {
 std::mutex g_sec_mx;
 float g_sec[2] = {0, 0};
 int64_t g_sec_fin = 0;
+int g_sec_de = -1;   // le greffon qui l'a demandée
 
-void rumble(float basse, float haute, int ms) {
+template <int I>
+void rumble_g(float basse, float haute, int ms) {
     basse = borne(basse, 0, 1), haute = borne(haute, 0, 1);
     const int64_t t = maintenant_ms();
     std::lock_guard<std::mutex> lk(g_sec_mx);
     if (t < g_sec_fin && std::max(g_sec[0], g_sec[1]) > std::max(basse, haute)) return;
     g_sec[0] = basse, g_sec[1] = haute;
     g_sec_fin = t + std::clamp(ms, 0, 1000);
+    g_sec_de = I;
 }
 
 // ---------------------------------------------------------------- sons
 struct Son {
-    std::vector<float> t;   // stéréo, entrelacé
+    std::vector<float> t;   // stéréo, entrelacé ; vide : place libre
+    int de = -1;            // le greffon qui l'a créé
 };
 struct Voix {
     int son = 0;            // 0 : libre
@@ -86,9 +93,11 @@ std::mutex g_son_mx;
 std::vector<Son> g_sons;
 Voix g_voix[kVoix];
 
-int sound_create(const float* e, uint32_t trames, uint32_t canaux) {
+template <int I>
+int sound_create_g(const float* e, uint32_t trames, uint32_t canaux) {
     if (!e || !trames || trames > kTramesMax || canaux < 1 || canaux > 2) return 0;
     Son s;
+    s.de = I;
     s.t.resize((size_t)trames * 2);
     for (uint32_t i = 0; i < trames; i++)
         for (uint32_t c = 0; c < 2; c++) {
@@ -96,6 +105,11 @@ int sound_create(const float* e, uint32_t trames, uint32_t canaux) {
             s.t[(size_t)i * 2 + c] = std::isfinite(v) ? std::clamp(v, -1.0f, 1.0f) : 0.0f;
         }
     std::lock_guard<std::mutex> lk(g_son_mx);
+    for (size_t k = 0; k < g_sons.size(); k++)   // la place d'un greffon refusé
+        if (g_sons[k].t.empty()) {
+            g_sons[k] = std::move(s);
+            return (int)k + 1;
+        }
     if (g_sons.size() >= (size_t)kSons) return 0;
     g_sons.push_back(std::move(s));
     return (int)g_sons.size();
@@ -103,7 +117,9 @@ int sound_create(const float* e, uint32_t trames, uint32_t canaux) {
 int sound_play(int son, float volume, float pan) {
     volume = borne(volume, 0, 1), pan = std::isfinite(pan) ? std::clamp(pan, -1.0f, 1.0f) : 0.0f;
     std::lock_guard<std::mutex> lk(g_son_mx);
-    if (son < 1 || son > (int)g_sons.size()) return 0;
+    if (son < 1 || son > (int)g_sons.size() || g_sons[(size_t)son - 1].t.empty()) return 0;
+    // sans périphérique ouvert, personne ne consomme les voix : elles partiraient toutes ensemble à son retour
+    if (!audio_out::active()) return 1;
     Voix* v = &g_voix[0];   // une voix libre, sinon la plus avancée
     for (Voix& x : g_voix) {
         if (!x.son) {
@@ -117,26 +133,60 @@ int sound_play(int son, float volume, float pan) {
 }
 
 // ---------------------------------------------------------------- jeu
-std::atomic<bool> g_bandes_coupees{false};
-void cutscene_bars(int montrees) { g_bandes_coupees.store(!montrees, std::memory_order_relaxed); }
+std::atomic<uint32_t> g_bandes_coupees{0};   // un bit par greffon qui les coupe
+template <int I>
+void cutscene_bars_g(int montrees) {
+    if (montrees) g_bandes_coupees.fetch_and(~(1u << I), std::memory_order_relaxed);
+    else g_bandes_coupees.fetch_or(1u << I, std::memory_order_relaxed);
+}
 
 std::mutex g_var_mx;
 bool g_var_fermees = false;
-std::vector<std::pair<std::string, std::string>> g_var;
-// Le fichier du moteur est du JSON : le nom et la valeur y entrent tels quels, d'où les caractères admis
-bool simple(const char* t, const char* autres) {
+struct Variable {
+    int de;   // le greffon qui la demande
+    std::string nom, valeur;
+};
+std::vector<Variable> g_var;
+// Le fichier du moteur est du JSON, et le nom et la valeur y entrent tels quels : une valeur mal formée le rendrait
+// illisible en entier, avec les réglages du recomp.
+bool nom_simple(const char* t) {
     if (!t || !*t || strlen(t) > 127) return false;
     for (; *t; t++)
-        if (!((*t >= 'a' && *t <= 'z') || (*t >= 'A' && *t <= 'Z') || (*t >= '0' && *t <= '9') || strchr(autres, *t))) return false;
+        if (!((*t >= 'a' && *t <= 'z') || (*t >= 'A' && *t <= 'Z') || (*t >= '0' && *t <= '9') || *t == '.' || *t == '_')) return false;
     return true;
 }
-int engine_variable(const char* nom, const char* valeur) {
-    if (!simple(nom, "._") || !simple(valeur, ".-")) return 0;
+bool valeur_json(const char* t) {   // true, false ou un nombre
+    if (!t || strlen(t) > 63) return false;
+    if (!strcmp(t, "true") || !strcmp(t, "false")) return true;
+    auto chiffres = [&] {
+        const char* d = t;
+        while (*t >= '0' && *t <= '9') t++;
+        return t - d;
+    };
+    if (*t == '-') t++;
+    const bool zero = *t == '0';
+    const auto n = chiffres();
+    if (n < 1 || (zero && n > 1)) return false;
+    if (*t == '.' && (t++, chiffres() < 1)) return false;
+    if (*t == 'e' || *t == 'E') {
+        t++;
+        if (*t == '+' || *t == '-') t++;
+        if (chiffres() < 1) return false;
+    }
+    return !*t;
+}
+template <int I>
+int engine_variable_g(const char* nom, const char* valeur) {
+    if (!nom_simple(nom) || !valeur_json(valeur)) {
+        logf("mod", "[%s] hud: engine variable refused: the name takes letters, digits, '.' and '_', the value is true, "
+             "false or a number", plugin_mod(I));
+        return 0;
+    }
     std::lock_guard<std::mutex> lk(g_var_mx);
     if (g_var_fermees) return 0;
     for (auto& v : g_var)
-        if (v.first == nom) return v.second = valeur, 1;
-    g_var.push_back({nom, valeur});
+        if (v.de == I && v.nom == nom) return v.valeur = valeur, 1;
+    g_var.push_back({I, nom, valeur});
     return 1;
 }
 
@@ -148,11 +198,11 @@ SarHudApi table() {
     a.version = SAR_HUD_VERSION;
     a.on_draw = on_draw_g<I>;
     a.show = show_g<I>;
-    a.rumble = rumble;
-    a.sound_create = sound_create;
+    a.rumble = rumble_g<I>;
+    a.sound_create = sound_create_g<I>;
     a.sound_play = sound_play;
-    a.cutscene_bars = cutscene_bars;
-    a.engine_variable = engine_variable;
+    a.cutscene_bars = cutscene_bars_g<I>;
+    a.engine_variable = engine_variable_g<I>;
     return a;
 }
 template <size_t... I>
@@ -176,7 +226,7 @@ struct Toile {
 };
 Toile& toile(const SarHudCanvas* c) { return *(Toile*)(void*)c; }
 bool points(Toile& t, const float* xy, int n, Forme* f) {
-    if (!xy || n < 2 || n > 512 || t.formes.size() >= (size_t)kFormes || t.pts.size() + n > (size_t)kPoints) return false;
+    if (!xy || n < 2 || n > kPoints || t.formes.size() >= (size_t)kFormes || t.pts.size() + n > (size_t)kPoints) return false;
     f->debut = (int)t.pts.size(), f->n = n;
     for (int i = 0; i < n; i++) {
         if (!std::isfinite(xy[2 * i]) || !std::isfinite(xy[2 * i + 1])) {
@@ -199,7 +249,16 @@ void c_line(const SarHudCanvas* c, float x0, float y0, float x1, float y1, float
 void c_fill(const SarHudCanvas* c, const float* xy, int n, uint32_t col) {
     Forme f{Forme::PLEIN};
     f.col = col;
-    if (n >= 3 && points(toile(c), xy, n, &f)) toile(c).formes.push_back(f);
+    if (n < 3 || !points(toile(c), xy, n, &f)) return;
+    // Dear ImGui adoucit les bords d'une forme donnée dans le sens des aiguilles d'une montre : l'autre sens est retourné
+    std::vector<ImVec2>& p = toile(c).pts;
+    float aire = 0;
+    for (int i = 0; i < n; i++) {
+        const ImVec2 a = p[f.debut + i], b = p[f.debut + (i + 1) % n];
+        aire += (a.x - p[f.debut].x) * (b.y - p[f.debut].y) - (b.x - p[f.debut].x) * (a.y - p[f.debut].y);
+    }
+    if (aire < 0) std::reverse(p.begin() + f.debut, p.begin() + f.debut + n);
+    toile(c).formes.push_back(f);
 }
 void c_circle(const SarHudCanvas* c, float x, float y, float r, float e, uint32_t col) {
     Toile& t = toile(c);
@@ -228,18 +287,41 @@ const void* extension(int g, const char* nom, uint32_t version) {
     if (!nom || strcmp(nom, SAR_HUD_EXT_NAME) || version != SAR_HUD_VERSION || g < 0 || g >= kGreffons) return nullptr;
     return &kTables[(size_t)g];
 }
-void oublier(int g) {
-    if (g < 0 || g >= kGreffons) return;
+static void fermer_dessin(int g) {   // après une faute : les sons et les réglages du greffon restent
     std::lock_guard<std::mutex> lk(g_mx);
     g_gr[g] = {};
+    g_gr[g].ferme = true;
     g_fin[(size_t)g] = 0;
+}
+void oublier(int g) {
+    if (g < 0 || g >= kGreffons) return;
+    fermer_dessin(g);
+    g_bandes_coupees.fetch_and(~(1u << g), std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lk(g_sec_mx);
+        if (g_sec_de == g) g_sec_fin = 0;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_var_mx);
+        g_var.erase(std::remove_if(g_var.begin(), g_var.end(), [&](const Variable& v) { return v.de == g; }), g_var.end());
+    }
+    std::lock_guard<std::mutex> lk(g_son_mx);
+    for (Voix& v : g_voix)
+        if (v.son && g_sons[(size_t)v.son - 1].de == g) v = {};
+    for (Son& s : g_sons)
+        if (s.de == g) s = {};
 }
 std::vector<std::pair<std::string, std::string>> variables_moteur() {
     std::lock_guard<std::mutex> lk(g_var_mx);
     g_var_fermees = true;
-    return g_var;
+    std::vector<std::pair<std::string, std::string>> r;
+    for (const Variable& v : g_var) {   // deux greffons, un même nom : le dernier chargé l'emporte
+        r.erase(std::remove_if(r.begin(), r.end(), [&](const auto& a) { return a.first == v.nom; }), r.end());
+        r.push_back({v.nom, v.valeur});
+    }
+    return r;
 }
-bool bandes_coupees() { return g_bandes_coupees.load(std::memory_order_relaxed); }
+bool bandes_coupees() { return g_bandes_coupees.load(std::memory_order_relaxed) != 0; }
 
 void image_du_jeu(int x, int y, int l, int h) { g_ix = x, g_iy = y, g_il = l, g_ih = h; }
 
@@ -284,7 +366,7 @@ void dessiner(ImDrawList* d, float l, float h) {
         if (!garde_executer([](void* p) { ((Appel*)p)->f(&w.c, ((Appel*)p)->user); }, &a, &faute)) {
             logf("mod", "[%s] hud: %s at %s in its draw callback: it draws nothing more until the next start",
                  plugin_mod(g), nom_faute(faute.code), lieu_hote(faute.adresse).c_str());
-            oublier(g);
+            fermer_dessin(g);
             continue;
         }
         d->PushClipRect(w.o, ImVec2(w.o.x + w.c.width, w.o.y + w.c.height), true);

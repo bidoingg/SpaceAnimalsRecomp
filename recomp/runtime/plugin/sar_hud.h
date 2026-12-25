@@ -30,7 +30,7 @@ typedef struct SarHudCanvas {
     void (*line)(const struct SarHudCanvas *c, float x0, float y0, float x1, float y1, float thickness, uint32_t col);
     // n points as x, y pairs; closed: the last point joins the first
     void (*polyline)(const struct SarHudCanvas *c, const float *xy, int n, int closed, float thickness, uint32_t col);
-    void (*fill)(const struct SarHudCanvas *c, const float *xy, int n, uint32_t col);   // a convex shape
+    void (*fill)(const struct SarHudCanvas *c, const float *xy, int n, uint32_t col);   // a convex shape, either way round
     void (*circle)(const struct SarHudCanvas *c, float x, float y, float r, float thickness, uint32_t col);   // thickness 0: filled
     void (*text)(const struct SarHudCanvas *c, float x, float y, float px, uint32_t col, const char *utf8);   // centred on x, y
 } SarHudCanvas;
@@ -55,14 +55,18 @@ typedef struct SarHudApi {
     // Interleaved float samples, 48 kHz, 1 or 2 channels, up to 5 s, copied. A handle above 0, or 0 when refused
     // (32 sounds for all plugins).
     int (*sound_create)(const float *samples, uint32_t frames, uint32_t channels);
-    // Plays it over the game's own mix (up to 16 at once), volume 0 to 1, pan -1 left to 1 right. 1 done.
+    // Plays it over the game's own mix (up to 16 at once), volume 0 to 1, pan -1 left to 1 right. 1 done, also when no
+    // sound device is open (it is then left out).
     int (*sound_play)(int sound, float volume, float pan);
 
     // ---- the game
     // 0: the black bars at the top and bottom of the cutscenes are not drawn. 1 (the default): as on the console.
+    // They stay away while any plugin asks for 0.
     void (*cutscene_bars)(int shown);
-    // An engine variable ("eclipse.hud_show_mission_timer", "true") written in the file the engine reads at start.
-    // Only from sar_plugin_init or on_game_loaded: 1 done, 0 too late or refused. RECOMP_CVARS wins over it.
+    // An engine variable ("eclipse.hud_show_mission_timer", "true") written in the file the engine reads at start; the
+    // value is true, false or a number. Only from sar_plugin_init or on_game_loaded: 1 accepted, 0 too late or refused.
+    // The runtime's own variables (render scale, dynamic resolution, DLSS, frame time, fog when it is off), RECOMP_CVARS
+    // and a player's own variables file (romfs_override) win over it; the log says so.
     int (*engine_variable)(const char *name, const char *value);
 } SarHudApi;
 

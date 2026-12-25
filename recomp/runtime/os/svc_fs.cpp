@@ -133,6 +133,7 @@ struct Romfs {
         GetModuleFileNameA(nullptr, exe, MAX_PATH);
         std::string odir = exe;
         odir = odir.substr(0, odir.find_last_of("\/") + 1) + "romfs_override" PSEP;
+        std::vector<std::pair<std::string, std::string>> des_mods = hud::variables_moteur();   // la liste est close ici
         for (size_t i = 0; i < g_romfs.size(); i++) {
             RomfsFile rf = g_romfs[i];
             std::shared_ptr<std::vector<uint8_t>> host;
@@ -161,8 +162,11 @@ struct Romfs {
                     std::vector<std::pair<std::string, std::string>> add;
                     if (txt.find("out.desired_frame_time") == std::string::npos) add.push_back({"out.desired_frame_time", "0.004"});
                     for (auto& kv : recomp_cvars()) add.push_back(kv);
-                    for (auto& kv : hud::variables_moteur())   // mods : jamais à la place d'une entrée du recomp
+                    for (auto& kv : des_mods) {   // mods : jamais à la place d'une entrée du recomp
                         if (std::none_of(add.begin(), add.end(), [&](const auto& a) { return a.first == kv.first; })) add.push_back(kv);
+                        else HLOG("fs", "engine variable %s asked by a mod: not used, SpaceAnimalsRecomp sets it", kv.first.c_str());
+                    }
+                    des_mods.clear();
                     if (const char* e = getenv("RECOMP_CVARS")) {
                         std::string all = e;
                         for (size_t p0 = 0; p0 < all.size();) {
@@ -215,6 +219,8 @@ struct Romfs {
             HLOG("fs", "romfs: /%s (%.1f MB)", rf.path.c_str(), rf.size / 1048576.0);
             data = (data + rf.size + 15) & ~15ull;
         }
+        for (auto& kv : des_mods)
+            HLOG("fs", "engine variable %s asked by a mod: not used, the engine's variables file is left as it is", kv.first.c_str());
         uint64_t h[10];
         h[0] = 0x50;
         uint64_t p = 0x50;
