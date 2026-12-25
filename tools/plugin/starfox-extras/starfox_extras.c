@@ -41,7 +41,7 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_MARQUEUR] = {"hit_marker", 1, 1},       [R_STYLE] = {"marker_style", 0, 2},
     [R_TAILLE] = {"marker_size", 1, 2},        [R_ABATTU] = {"kill_marker", 1, 1},
     [R_VOLUME] = {"sound_volume", 60, 100},    [R_SECOUSSE] = {"controller_kick", 2, 3},
-    [R_TIR] = {"rapid_fire", 1, 7},            [R_CADENCE] = {"rapid_fire_rate", 2, 3},
+    [R_TIR] = {"rapid_fire", 1, 7},            [R_CADENCE] = {"rapid_fire_rate", 2, 2},
     [R_STICK_DROIT] = {"right_stick_moves", 1, 1}, [R_COURBE] = {"left_stick_curve", 0, 3},
     [R_CHRONO] = {"mission_timer", 0, 1},      [R_BANDES] = {"cutscene_bars", 1, 1},
     [R_DEV] = {"developer_menu", 0, 1},
@@ -135,8 +135,9 @@ static int marqueur(Toile *t, int genre, int style, int taille, float ms, float 
     const float o = ms < 50 ? ms / 50 * 1.15f : ms < 90 ? 1.15f - (ms - 50) / 40 * 0.15f : 1.0f;
     const float alpha = k < 0.45f ? 1.0f : 1.0f - (k - 0.45f) / 0.55f;
     u *= kTailles[taille < 0 || taille > 2 ? 1 : taille] * (genre == M_ABATTU ? 1.3f : 1.0f);
-    // vert des lasers de l'Arwing, ou orange du verrouillage ; blanc à l'instant du coup
-    const uint32_t vif = genre == M_ABATTU ? 0x2A5AFFu : 0x7CFF4Au;
+    // vert des lasers de l'Arwing, ou jaune pour les équerres (le réticule du jeu est fait des mêmes, en vert) ; orange
+    // pour un ennemi abattu ; blanc à l'instant du coup
+    const uint32_t vif = genre == M_ABATTU ? 0x2A5AFFu : style == S_VERROU ? 0x3CE6FFu : 0x7CFF4Au;
     const uint32_t ton = melange(0xFFFFFFu, vif, ms < 30 ? 0.15f : ms < 110 ? 0.15f + (ms - 30) / 80 * 0.85f : 1.0f);
     const uint32_t col = couleur(ton, alpha), ombre = couleur(0x000000u, alpha * 0.45f);
     const float r0 = (13.0f + 9.0f * o) * u;
@@ -193,17 +194,19 @@ static _Atomic uint64_t g_coup_ms, g_abattu_ms;   // le dernier coup au but, le 
 static _Atomic uint64_t g_son_ms;                  // le dernier son d'un coup au but
 static int g_son_coup[3], g_son_abattu;
 
-static int en_vol(uint64_t t) {   // le joueur pilote : ni menu, ni pause, ni cinématique
-    const uint64_t r = atomic_load(&g_pilote_ms);
-    return r && t - r < 250;
+// L'âge en ms d'un instant noté par un autre fil (qui peut l'avoir noté juste après `t` : négatif) ; 0 : jamais noté.
+static int64_t age(uint64_t t, _Atomic uint64_t *quand) {
+    const uint64_t q = atomic_load(quand);
+    return q ? (int64_t)(t - q) : INT64_MAX;
 }
+static int en_vol(uint64_t t) { return age(t, &g_pilote_ms) < 250; }   // ni menu, ni pause, ni cinématique
 
 static void signaler(int genre) {
     const uint64_t t = maintenant_ms();
     if (g_trace) api->log("%s at %llu ms", genre == M_ABATTU ? "kill" : "hit", (unsigned long long)t);
     if (!hud) return;
     if (genre == M_ABATTU && !reglage(R_ABATTU)) return;   // le coup qui l'a abattu a déjà son marqueur
-    atomic_store(genre == M_ABATTU ? &g_abattu_ms : &g_coup_ms, t);
+    atomic_store(genre == M_ABATTU ? &g_abattu_ms : &g_coup_ms, t ? t : 1);
     if (reglage(genre == M_ABATTU ? R_ABATTU : R_MARQUEUR)) hud->show((int)DUREE_ABATTU + 60);
     const float force[] = {0, 0.45f, 0.75f, 1.0f}, f = force[reglage(R_SECOUSSE)];
     if (f > 0) {
@@ -213,7 +216,7 @@ static void signaler(int genre) {
     // les coups d'une même salve tombent ensemble : un seul son par 45 ms
     const float vol = (float)reglage(R_VOLUME) / 100.0f;
     uint64_t dernier = atomic_load(&g_son_ms);
-    if (vol > 0 && (genre == M_ABATTU || (t - dernier >= 45 && atomic_compare_exchange_strong(&g_son_ms, &dernier, t)))) {
+    if (vol > 0 && (genre == M_ABATTU || ((int64_t)(t - dernier) >= 45 && atomic_compare_exchange_strong(&g_son_ms, &dernier, t)))) {
         static atomic_uint tour;
         const int son = genre == M_ABATTU ? g_son_abattu : g_son_coup[atomic_fetch_add(&tour, 1) % 3];
         if (son) hud->sound_play(son, vol * vol, 0);
@@ -228,18 +231,18 @@ static void convexe_hud(Toile *t, const float *xy, int n, uint32_t col) {
 static void dessiner(const SarHudCanvas *c, void *user) {
     (void)user;
     const uint64_t t = maintenant_ms();
-    if (t - atomic_load(&g_reticule_ms) > 200) return;   // place inconnue : son et secousse seuls
+    if (age(t, &g_reticule_ms) > 200) return;   // place inconnue : son et secousse seuls
     const uint64_t mot = atomic_load(&g_reticule);
     float xy[2];
     memcpy(xy, &mot, sizeof xy);
     const float x = xy[0] * c->width, y = xy[1] * c->height;
     if (!(x >= 0 && x <= c->width && y >= 0 && y <= c->height)) return;   // hors de l'image, ou NaN
     Toile toile = {convexe_hud, c};
-    const uint64_t abattu = atomic_load(&g_abattu_ms), touche = atomic_load(&g_coup_ms);
-    if (reglage(R_ABATTU) && abattu && t - abattu < (uint64_t)DUREE_ABATTU)
-        marqueur(&toile, M_ABATTU, reglage(R_STYLE), reglage(R_TAILLE), (float)(t - abattu), x, y, c->scale);
-    else if (reglage(R_MARQUEUR) && touche && t - touche < (uint64_t)DUREE_COUP)
-        marqueur(&toile, M_COUP, reglage(R_STYLE), reglage(R_TAILLE), (float)(t - touche), x, y, c->scale);
+    const int64_t abattu = age(t, &g_abattu_ms), touche = age(t, &g_coup_ms);
+    if (reglage(R_ABATTU) && abattu < (int64_t)DUREE_ABATTU)
+        marqueur(&toile, M_ABATTU, reglage(R_STYLE), reglage(R_TAILLE), abattu < 0 ? 0 : (float)abattu, x, y, c->scale);
+    else if (reglage(R_MARQUEUR) && touche < (int64_t)DUREE_COUP)
+        marqueur(&toile, M_COUP, reglage(R_STYLE), reglage(R_TAILLE), touche < 0 ? 0 : (float)touche, x, y, c->scale);
 }
 
 // ------------------------------------------------------------------------------------- les scripts du jeu (adresses)
@@ -247,7 +250,7 @@ static void dessiner(const SarHudCanvas *c, void *user) {
 // (décalages dans main ; les quatre premiers mots de chaque fonction, vérifiés avant tout remplacement)
 enum {
     F_COUP, F_RETICULE, F_TOUCHES, F_DEV_1, F_DEV_2,                               // gestionnaires remplacés
-    F_POSITION, F_JOUEUR, F_PROPRIETAIRE, F_LOCAL, F_ECRAN,                        // fonctions du moteur appelées
+    F_POSITION, F_JOUEUR, F_PROPRIETAIRE, F_LOCAL, F_TEMPS, F_ECRAN,               // fonctions du moteur appelées
     F_PROPRIETE, F_COMPOSANT, F_ENTITE, F_NB
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
@@ -260,6 +263,7 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_JOUEUR] = {0xb535300, {0xf9401409, 0x394d612a, 0x7100055f, 0x540000e1}},    // user.get_primary
     [F_PROPRIETAIRE] = {0xb4e3bd0, {0xd503237f, 0xa9be7bfd, 0xa9014ff4, 0x910003fd}}, // entity.get_owning_user
     [F_LOCAL] = {0xb535520, {0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3}},     // user.is_local
+    [F_TEMPS] = {0xb52e200, {0xf9401809, 0xb4000109, 0x5283640a, 0x386a692a}},     // time.get_gameplay_delta
     [F_ECRAN] = {0xb4d7000, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}},     // draw.world_point_to_screen
     [F_PROPRIETE] = {0xb7373c0, {0xd503237f, 0xd10203ff, 0xa9047bfd, 0xa9055ff8}}, // propriété d'un composant
     [F_COMPOSANT] = {0xb700350, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}}, // référence -> composant
@@ -345,8 +349,8 @@ static int32_t entier(const Valeur *v) {
     return n;
 }
 
-// Le joueur pilote-t-il ? Les conditions du jeu : son script de réticule vit aussi pendant les chargements et les
-// cinématiques, et n'y affiche rien.
+// Le joueur pilote-t-il ? Les conditions du jeu : son script de réticule vit aussi pendant les chargements, les
+// cinématiques et la pause (le temps du jeu y vaut 0), et n'y affiche rien.
 static int il_pilote(SarCpu *c, uint64_t vm, uint64_t moi, int *mouvement, int *camera) {
     Valeur racine, etat, v;
     *mouvement = -1, *camera = 0;
@@ -362,7 +366,11 @@ static int il_pilote(SarCpu *c, uint64_t vm, uint64_t moi, int *mouvement, int *
     moteur(c, F_PROPRIETAIRE, vm, NULL, &racine);   // le vaisseau d'un autre (Battle Mode) a aussi son réticule
     if (racine.o[16] != 0x10 || !(racine.o[8] | racine.o[9])) return 0;
     moteur(c, F_LOCAL, vm, &racine, &v);
-    return v.o[0] & 1;
+    if (!(v.o[0] & 1)) return 0;
+    float pas;
+    moteur(c, F_TEMPS, vm, NULL, &v);
+    memcpy(&pas, v.o, sizeof pas);
+    return pas > 0;
 }
 
 // Où est à l'écran l'entité dont la référence est à `ref` ? De 0 à 1 depuis le coin haut gauche ; 0 si elle est
@@ -381,11 +389,11 @@ static int a_l_ecran(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t ref, float p
     args[5] = valeur(7, cadre, sizeof cadre);
     moteur(c, F_ECRAN, vm, args, &ecran);
     memcpy(p, ecran.o, 12);
-    return isfinite(p[0]) && isfinite(p[1]) && p[2] > 0;
+    return p[2] > 0 && p[0] > 0 && p[0] < 1 && p[1] > 0 && p[1] < 1;   // (hors de l'image, le moteur rend le bord)
 }
 
-// Le jeu vient de placer ses deux cadres sur la ligne de tir : le lointain (paramètre du script à +0x60), puis le
-// proche (+0x30). Le marqueur va sur le lointain, celui qu'on pose sur l'ennemi.
+// Le jeu vient de placer les deux cadres du réticule : le proche, grand (paramètre du script à +0x30), et le lointain,
+// petit (+0x48). Le marqueur va sur le lointain, celui qu'on pose sur l'ennemi.
 static void sur_reticule(SarCpu *c) {
     uint64_t vm;
     const uint64_t moi = instance(c->x[0], &vm);
@@ -396,19 +404,22 @@ static void sur_reticule(SarCpu *c) {
     int mouvement, camera;
     const int pilote = il_pilote(c, vm, moi, &mouvement, &camera);
     const uint64_t t = maintenant_ms(), params = lire64(moi + 0x30);
-    if (pilote) atomic_store(&g_pilote_ms, t ? t : 1);
     float loin[3] = {0};
-    const int vu = pilote && params && a_l_ecran(c, vm, moi, params + 0x60, loin);
-    if (vu) {
-        uint64_t mot;
-        memcpy(&mot, loin, sizeof mot);
-        atomic_store(&g_reticule, mot);
-        atomic_store(&g_reticule_ms, t ? t : 1);
+    if (pilote) {
+        atomic_store(&g_pilote_ms, t ? t : 1);
+        if (params && a_l_ecran(c, vm, moi, params + 0x48, loin)) {
+            uint64_t mot;
+            memcpy(&mot, loin, sizeof mot);
+            atomic_store(&g_reticule, mot);
+            atomic_store(&g_reticule_ms, t ? t : 1);
+        } else {
+            atomic_store(&g_reticule_ms, 0);   // looping : le réticule sort de l'image
+        }
     }
     if (g_trace) {
         static uint64_t dernier;
         static int avant = -1;
-        const int etat = (*(const uint8_t *)sar_guest_ptr(moi + 0x4c) & 1) | camera << 1 | (mouvement & 255) << 2;
+        const int etat = (*(const uint8_t *)sar_guest_ptr(moi + 0x4c) & 1) | camera << 1 | (mouvement & 255) << 2 | pilote << 10;
         if (t - dernier >= 500 || !dernier || etat != avant) {
             float pres[3] = {0};
             if (pilote && params) a_l_ecran(c, vm, moi, params + 0x30, pres);
@@ -482,7 +493,7 @@ static void courber(int32_t *px, int32_t *py, float e, int vif) {
 static void filtre(SarPad *p, void *user) {
     (void)user;
     if (p->player != 0) return;
-    static unsigned tir;        // images depuis l'appui du tir rapide
+    static uint64_t debut;      // le début des appuis du tir rapide
     static int etat;            // tir rapide : 0 bouton relâché, 1 il tire, 2 retenu jusqu'au relâchement
     static int sens;            // direction tenue du stick droit : 0 aucune, 1 haut, 2 bas, 3 gauche, 4 droite
     const uint64_t t = maintenant_ms();
@@ -492,18 +503,21 @@ static void filtre(SarPad *p, void *user) {
                                        B(SAR_PAD_STICK_R), B(SAR_PAD_A)};
     const uint64_t bouton = g_souris ? 0 : boutons[reglage(R_TIR)];
     if (!(p->buttons & bouton)) {
-        etat = 0, tir = 0;
+        etat = 0;
     } else {
         // Un bouton qui tirait ne valide rien dans le menu qui suit : dès la pause, ou dès que le réticule ne donne plus
         // de nouvelles, plus aucun appui n'est envoyé tant qu'il reste tenu.
         if (etat && (p->buttons & B(SAR_PAD_PLUS))) etat = 2;
-        const int frais = vol && t - atomic_load(&g_pilote_ms) < PERIME;
-        if (!etat && frais) etat = 1;
+        const int frais = vol && age(t, &g_pilote_ms) < PERIME;
+        if (!etat && frais) etat = 1, debut = t;
         if (etat) p->buttons &= ~(bouton | (frais ? B(SAR_PAD_A) : 0));
         if (etat == 1 && frais) {
-            static const unsigned periodes[] = {12, 8, 6, 4};   // images de 60 Hz : 5, 7,5, 10 et 15 tirs par seconde
-            const unsigned n = periodes[reglage(R_CADENCE)];
-            if (tir++ % n < n / 2) p->buttons |= B(SAR_PAD_A);
+            // Le jeu tire à l'appui, puis toutes les 0,11 s (7 images) tant que le bouton reste tenu, trois fois au
+            // plus ; un appui qui tient tout entier dans ces 0,11 s est perdu, et 0,33 s de suite chargent un tir.
+            // Au plus vite : 12 images tenues, 2 relâchées, deux tirs à chaque fois, soit 8,57 par seconde.
+            static const struct { unsigned periode, tenu; } cadences[] = {{200, 100}, {133, 67}, {233, 200}};   // ms
+            const int k = reglage(R_CADENCE);
+            if ((t - debut) % cadences[k].periode < cadences[k].tenu) p->buttons |= B(SAR_PAD_A);
         }
     }
     if (!vol) {   // menus, cinématiques : le reste de la manette tel quel
@@ -638,11 +652,11 @@ static void options(const SarUiBuilder *b, void *user) {
     b->section(b, "Controls in flight");
     if (g_souris) b->text(b, SAR_UI_TONE_DIM, "The mouse controls are on: rapid fire and the right stick's moves are for a controller, and do nothing now.");
     static const char *const boutons[] = {"Off", "ZR (RT or R2)", "ZL (LT or L2)", "R (RB or R1)", "L (LB or L1)", "Left stick click", "Right stick click", "The fire button"};
-    static const char *const cadences[] = {"5 a second", "7.5 a second", "10 a second", "15 a second"};
+    static const char *const cadences[] = {"5 a second", "7.5 a second", "As fast as the game allows"};
     choix(b, R_TIR, "Rapid fire", "Hold this button to keep firing. It no longer does what it did before: with ZR, tilt right with R. "
           "\"The fire button\" gives up charged shots.", boutons);
-    choix(b, R_CADENCE, "Rapid fire speed", "How often the fire button is pressed for you.", cadences);
-    bascule(b, R_STICK_DROIT, "Moves on the right stick", "Up: boost. Down: brake. Left: U-turn. Right: somersault. The buttons keep working; the right stick no longer looks around.");
+    choix(b, R_CADENCE, "Rapid fire speed", "The Arwing's lasers can't fire more than 8.5 times a second, however fast you press.", cadences);
+    bascule(b, R_STICK_DROIT, "Moves on the right stick", "Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault. The buttons keep working; the right stick no longer looks around.");
     static const char *const courbes[] = {"As in the game", "Precise", "Linear", "Lively"};
     choix(b, R_COURBE, "Left stick curve", "Precise: finer aim near the center. Linear: even all the way. Lively: turns harder with less movement. All reach full speed at the edge.", courbes);
 

@@ -10,8 +10,8 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Mark kills | A bigger orange mark with its own sound when an enemy goes down | on |
 | Sound volume | The sounds of a hit and of a kill (made by the mod: nothing comes from the game) | 60 % |
 | Controller kick | A short rumble with each hit, stronger with a kill | medium |
-| Rapid fire | Holding a button presses fire for you, 5 to 15 times a second | on ZR, 10 a second |
-| Moves on the right stick | Up: boost. Down: brake. Left: U-turn. Right: somersault | on |
+| Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
+| Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
@@ -42,7 +42,7 @@ The game's scripts are called through pointers, so `override_address` sees them 
   shows the marker when the count went up.
 - the per-frame update of `target_reticle`: the mod runs the original, then asks the engine where the far frame of the
   reticle is on screen. It also reads there whether the player is flying, with the game's own conditions: outside
-  flight (menus, loading, cutscenes) the controller is left alone.
+  flight (menus, pause, loading, cutscenes) the controller is left alone.
 - the HUD's hit counter reads `enemies_killed`: when it goes up, an enemy went down.
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
