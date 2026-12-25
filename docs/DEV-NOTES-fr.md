@@ -430,7 +430,7 @@ python link.py                                   # après modification du runtim
 | `RECOMP_NO_IMAGE_BLOCKS=1` | une allocation de mémoire vidéo par texture, comme avant (par défaut les textures de 16 Mo au plus sont taillées dans des blocs partagés de 64 Mo) |
 | `RECOMP_IMAGE_BLOCKS_KEEP=1` | les blocs d'images vides de 64 Mo (un gardé par type de mémoire) restent gardés quelle que soit la mémoire, comme avant. Par défaut ils sont rendus sous 3 Go validables libres, au-delà de 85 % du budget de mémoire vidéo, ou quand de la mémoire est refusée au jeu (une ligne au journal à chaque fois, 20 au plus) |
 | `RECOMP_SYNC_SUBMIT=1` | soumissions synchrones : le thread GPU attend la fin de chaque soumission (avant la 8e passe) |
-| `RECOMP_SNAPSHOT_EVERY=n`, `RECOMP_SNAPSHOT_DIR=d` | un instantané toutes les n images ; dossier (existant) des instantanés |
+| `RECOMP_SNAPSHOT_EVERY=n`, `RECOMP_SNAPSHOT_DIR=d` | un instantané toutes les n images ; dossier (existant) des instantanés. `RECOMP_SNAPSHOT_FULL=1` : pleine taille au lieu de la moitié. `RECOMP_SNAPSHOT_SCREEN=1` : l'image finale de la fenêtre, avec le menu en jeu, le compteur et ce que les mods dessinent par-dessus le jeu |
 | `RECOMP_VOLUME=0..100` | volume de sortie (100 par défaut ; 0 : muet, la carte son rythme quand même l'audio du jeu) |
 | `RECOMP_NO_AUDIO=1` | pas de sortie audio : flux consommés par l'horloge virtuelle (comportement d'avant) |
 | `RECOMP_AUDIO_WAV=f.wav` | enregistre le mixage du jeu (48 kHz, stéréo, flottant, avant le volume) |

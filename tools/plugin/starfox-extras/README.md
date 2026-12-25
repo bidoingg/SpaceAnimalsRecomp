@@ -40,8 +40,9 @@ The game's scripts are called through pointers, so `override_address` sees them 
 
 - `shot_hit` of `global_mission_state`: the game counts a shot of the player's that hit. The mod runs the original, and
   shows the marker when the count went up.
-- the per-frame update of `target_reticle`: the mod runs the original, then asks the engine where the reticle is on
-  screen. A recent update also means that the player is flying.
+- the per-frame update of `target_reticle`: the mod runs the original, then asks the engine where the far frame of the
+  reticle is on screen. It also reads there whether the player is flying, with the game's own conditions: outside
+  flight (menus, loading, cutscenes) the controller is left alone.
 - the HUD's hit counter reads `enemies_killed`: when it goes up, an enemy went down.
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the

@@ -433,7 +433,7 @@ python link.py                                   # after modifying the runtime
 | `RECOMP_NO_IMAGE_BLOCKS=1` | one video memory allocation per texture, as before (by default textures of 16 MB or less are cut from shared 64 MB blocks) |
 | `RECOMP_IMAGE_BLOCKS_KEEP=1` | the empty 64 MB image blocks (one kept per memory type) stay kept whatever the memory, as before. By default they are released below 3 GB of commit free, above 85 % of the video memory budget, or when memory is refused to the game (one log line each time, 20 at most) |
 | `RECOMP_SYNC_SUBMIT=1` | synchronous submissions: the GPU thread waits for each submission to finish (before the 8th pass) |
-| `RECOMP_SNAPSHOT_EVERY=n`, `RECOMP_SNAPSHOT_DIR=d` | one snapshot every n frames; (existing) folder for the snapshots |
+| `RECOMP_SNAPSHOT_EVERY=n`, `RECOMP_SNAPSHOT_DIR=d` | one snapshot every n frames; (existing) folder for the snapshots. `RECOMP_SNAPSHOT_FULL=1`: full size instead of half. `RECOMP_SNAPSHOT_SCREEN=1`: the window's final picture, with the in-game menu, the counter and what mods draw over the game |
 | `RECOMP_VOLUME=0..100` | output volume (100 by default; 0: muted, the sound card still paces the game's audio) |
 | `RECOMP_NO_AUDIO=1` | no audio output: streams consumed by the virtual clock (the earlier behavior) |
 | `RECOMP_AUDIO_WAV=f.wav` | records the game's mix (48 kHz, stereo, float, before the volume) |

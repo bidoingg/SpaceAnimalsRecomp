@@ -188,12 +188,13 @@ static int marqueur(Toile *t, int genre, int style, int taille, float ms, float 
 
 // Le réticule à l'écran, de 0 à 1 : x et y dans un seul mot, écrits par un fil du jeu, lus par le fil d'affichage.
 static _Atomic uint64_t g_reticule, g_reticule_ms;
+static _Atomic uint64_t g_pilote_ms;               // la dernière image où le joueur pilotait
 static _Atomic uint64_t g_coup_ms, g_abattu_ms;   // le dernier coup au but, le dernier ennemi abattu
 static _Atomic uint64_t g_son_ms;                  // le dernier son d'un coup au but
 static int g_son_coup[3], g_son_abattu;
 
-static int en_vol(uint64_t t) {   // le réticule vit : le joueur pilote (ni menu, ni cinématique)
-    const uint64_t r = atomic_load(&g_reticule_ms);
+static int en_vol(uint64_t t) {   // le joueur pilote : ni menu, ni pause, ni cinématique
+    const uint64_t r = atomic_load(&g_pilote_ms);
     return r && t - r < 250;
 }
 
@@ -246,7 +247,8 @@ static void dessiner(const SarHudCanvas *c, void *user) {
 // (décalages dans main ; les quatre premiers mots de chaque fonction, vérifiés avant tout remplacement)
 enum {
     F_COUP, F_RETICULE, F_TOUCHES, F_DEV_1, F_DEV_2,                               // gestionnaires remplacés
-    F_ENTITE, F_POSITION, F_JOUEUR, F_ECRAN, F_PROPRIETE, F_COMPOSANT, F_NB        // fonctions du moteur appelées
+    F_POSITION, F_JOUEUR, F_PROPRIETAIRE, F_LOCAL, F_ECRAN,                        // fonctions du moteur appelées
+    F_PROPRIETE, F_COMPOSANT, F_ENTITE, F_NB
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -254,15 +256,23 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_TOUCHES] = {0xa59dc90, {0xd503237f, 0xd10483ff, 0xa90f7bfd, 0xa91057fc}},   // hud_root_trigger_hits, chaque image
     [F_DEV_1] = {0xaaec620, {0xd503237f, 0xd10103ff, 0xa9027bfd, 0xa9034ff4}},     // conditions du menu Eclipse Debug
     [F_DEV_2] = {0xaaec800, {0xd503237f, 0xa9be7bfd, 0xf9000bf3, 0x910003fd}},
-    [F_ENTITE] = {0xb72f390, {0xf9400c09, 0xf9400529, 0xb4000109, 0xf9400529}},    // hidden.get_calling_entity
     [F_POSITION] = {0xb4dfe80, {0xd503237f, 0xd101c3ff, 0xa9017bfd, 0xf90013fb}},  // entity.get_world_position
     [F_JOUEUR] = {0xb535300, {0xf9401409, 0x394d612a, 0x7100055f, 0x540000e1}},    // user.get_primary
+    [F_PROPRIETAIRE] = {0xb4e3bd0, {0xd503237f, 0xa9be7bfd, 0xa9014ff4, 0x910003fd}}, // entity.get_owning_user
+    [F_LOCAL] = {0xb535520, {0xd503237f, 0xd10103ff, 0xa9027bfd, 0xf9001bf3}},     // user.is_local
     [F_ECRAN] = {0xb4d7000, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}},     // draw.world_point_to_screen
     [F_PROPRIETE] = {0xb7373c0, {0xd503237f, 0xd10203ff, 0xa9047bfd, 0xa9055ff8}}, // propriété d'un composant
     [F_COMPOSANT] = {0xb700350, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}}, // référence -> composant
+    [F_ENTITE] = {0xb6ffce0, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}},    // référence -> entité
 };
-#define NOM_ENNEMIS 0xc0520d7u   // « enemies_killed »
-#define CLE_ENNEMIS 0x20340du
+// Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
+enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA };
+static const struct { uint32_t nom, cle; } kProprietes[] = {
+    [P_ENNEMIS] = {0xc0520d7, 0x20340d},      // enemies_killed (entier)
+    [P_VAISSEAU] = {0xc1e665e, 0x240680b},    // vehicle_state (composant)
+    [P_MOUVEMENT] = {0xc0ad21e, 0x200000},    // movement_state (entier ; 3 : le joueur vole)
+    [P_CAMERA] = {0xc15d2d7, 0x60a735},       // forced_cam_state (booléen)
+};
 static uint64_t g_main;
 
 static uint64_t fonction(int f) { return g_main + kFonctions[f].adresse; }
@@ -302,11 +312,80 @@ static void sur_coup(SarCpu *c) {
     api->call_original(c);
     if (!moi) return;
     const int32_t apres = *(const int32_t *)sar_guest_ptr(moi + 0x64);
-    if (g_trace) api->log("shot_hit: %d -> %d", avant, apres);
+    if (g_trace) api->log("shot_hit: %d -> %d, of %d fired", avant, apres, *(const int32_t *)sar_guest_ptr(moi + 0x60));
     if (apres > avant) signaler(M_COUP);
 }
 
-// Le réticule vient de bouger : où est-il à l'écran ?
+// Une référence gardée par un script peut n'être qu'un nom (génération -2) : le moteur la retrouve et la complète.
+// Rend 0 si elle ne mène à rien.
+static int resoudre(SarCpu *c, uint64_t vm, uint64_t moi, Valeur *v) {
+    const int entite = v->o[16] == 0x13;
+    if (!entite && v->o[16] != 0x12) return 0;
+    int32_t gen;
+    memcpy(&gen, v->o + 8, sizeof gen);
+    if (gen == -2) {
+        const uint64_t o = api->call(c, fonction(entite ? F_ENTITE : F_COMPOSANT), 4, (uint64_t)(uintptr_t)v, lire64(moi + 8), vm, 0ull);
+        gen = o ? *(const int32_t *)sar_guest_ptr(o + (entite ? 0x50 : 0x40)) : -1;
+        const uint32_t type = v->o[16];
+        memset(v, 0, sizeof *v);
+        memcpy(v->o, &o, sizeof o), memcpy(v->o + 8, &gen, sizeof gen);
+        v->o[16] = (uint8_t)type;
+    }
+    return lire64((uint64_t)(uintptr_t)v->o) != 0;
+}
+static void propriete(SarCpu *c, uint64_t vm, const Valeur *composant, int p, Valeur *resultat) {
+    memset(resultat, 0, sizeof *resultat);
+    c->x[8] = (uint64_t)(uintptr_t)resultat;
+    api->call(c, fonction(F_PROPRIETE), 5, vm, (uint64_t)(uintptr_t)composant, g_main + kProprietes[p].nom,
+              (uint64_t)kProprietes[p].cle, 0ull);
+}
+static int32_t entier(const Valeur *v) {
+    int32_t n;
+    memcpy(&n, v->o, sizeof n);
+    return n;
+}
+
+// Le joueur pilote-t-il ? Les conditions du jeu : son script de réticule vit aussi pendant les chargements et les
+// cinématiques, et n'y affiche rien.
+static int il_pilote(SarCpu *c, uint64_t vm, uint64_t moi, int *mouvement, int *camera) {
+    Valeur racine, etat, v;
+    *mouvement = -1, *camera = 0;
+    memcpy(&racine, sar_guest_ptr(moi + 0x50), sizeof racine);
+    if (!resoudre(c, vm, moi, &racine)) return 0;
+    propriete(c, vm, &racine, P_VAISSEAU, &etat);
+    if (!resoudre(c, vm, moi, &etat)) return 0;
+    propriete(c, vm, &etat, P_MOUVEMENT, &v);
+    *mouvement = entier(&v);
+    propriete(c, vm, &etat, P_CAMERA, &v);
+    *camera = v.o[0] & 1;
+    if ((*(const uint8_t *)sar_guest_ptr(moi + 0x4c) & 1) || *mouvement != 3 || *camera) return 0;
+    moteur(c, F_PROPRIETAIRE, vm, NULL, &racine);   // le vaisseau d'un autre (Battle Mode) a aussi son réticule
+    if (racine.o[16] != 0x10 || !(racine.o[8] | racine.o[9])) return 0;
+    moteur(c, F_LOCAL, vm, &racine, &v);
+    return v.o[0] & 1;
+}
+
+// Où est à l'écran l'entité dont la référence est à `ref` ? De 0 à 1 depuis le coin haut gauche ; 0 si elle est
+// derrière la caméra.
+static int a_l_ecran(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t ref, float p[3]) {
+    Valeur entite, monde, args[6], ecran;
+    p[0] = p[1] = p[2] = 0;
+    memcpy(&entite, sar_guest_ptr(ref), sizeof entite);
+    if (!resoudre(c, vm, moi, &entite) || entite.o[16] != 0x13) return 0;
+    moteur(c, F_POSITION, vm, &entite, &monde);
+    const uint32_t oui = 1;
+    const float cadre[4] = {0, 0, 1, 1};
+    args[0] = valeur(6, monde.o, 12);
+    moteur(c, F_JOUEUR, vm, NULL, &args[1]);
+    for (int i = 2; i < 5; i++) args[i] = valeur(3, &oui, 1);
+    args[5] = valeur(7, cadre, sizeof cadre);
+    moteur(c, F_ECRAN, vm, args, &ecran);
+    memcpy(p, ecran.o, 12);
+    return isfinite(p[0]) && isfinite(p[1]) && p[2] > 0;
+}
+
+// Le jeu vient de placer ses deux cadres sur la ligne de tir : le lointain (paramètre du script à +0x60), puis le
+// proche (+0x30). Le marqueur va sur le lointain, celui qu'on pose sur l'ennemi.
 static void sur_reticule(SarCpu *c) {
     uint64_t vm;
     const uint64_t moi = instance(c->x[0], &vm);
@@ -314,37 +393,31 @@ static void sur_reticule(SarCpu *c) {
     if (!moi) return;
     uint64_t garde[31];
     memcpy(garde, c->x, sizeof garde);
-    Valeur entite, monde, args[6], ecran;
-    moteur(c, F_ENTITE, vm, NULL, &entite);
-    if (lire64((uint64_t)(uintptr_t)entite.o)) {
-        moteur(c, F_POSITION, vm, &entite, &monde);
-        const uint32_t oui = 1;
-        const float cadre[4] = {0, 0, 1, 1};
-        args[0] = valeur(6, monde.o, 12);
-        moteur(c, F_JOUEUR, vm, NULL, &args[1]);
-        for (int i = 2; i < 5; i++) args[i] = valeur(3, &oui, 1);
-        args[5] = valeur(7, cadre, sizeof cadre);
-        moteur(c, F_ECRAN, vm, args, &ecran);
-        float p[3];
-        memcpy(p, ecran.o, sizeof p);
-        const uint64_t t = maintenant_ms();
-        if (g_trace) {
-            static uint64_t dernier;
-            if (t - dernier >= 500 || !dernier) {
-                float w[3];
-                memcpy(w, monde.o, sizeof w);
-                uint64_t image = 0;
-                api->game_clock(&image, NULL);
-                api->log("reticle %llx frame %llu: world (%.2f, %.2f, %.2f) -> (%.4f, %.4f, %.4f) type %d",
-                         (unsigned long long)moi, (unsigned long long)image, w[0], w[1], w[2], p[0], p[1], p[2], ecran.o[16]);
-                dernier = t;
-            }
-        }
-        if (isfinite(p[0]) && isfinite(p[1])) {
-            uint64_t mot;
-            memcpy(&mot, p, sizeof mot);
-            atomic_store(&g_reticule, mot);
-            atomic_store(&g_reticule_ms, t ? t : 1);
+    int mouvement, camera;
+    const int pilote = il_pilote(c, vm, moi, &mouvement, &camera);
+    const uint64_t t = maintenant_ms(), params = lire64(moi + 0x30);
+    if (pilote) atomic_store(&g_pilote_ms, t ? t : 1);
+    float loin[3] = {0};
+    const int vu = pilote && params && a_l_ecran(c, vm, moi, params + 0x60, loin);
+    if (vu) {
+        uint64_t mot;
+        memcpy(&mot, loin, sizeof mot);
+        atomic_store(&g_reticule, mot);
+        atomic_store(&g_reticule_ms, t ? t : 1);
+    }
+    if (g_trace) {
+        static uint64_t dernier;
+        static int avant = -1;
+        const int etat = (*(const uint8_t *)sar_guest_ptr(moi + 0x4c) & 1) | camera << 1 | (mouvement & 255) << 2;
+        if (t - dernier >= 500 || !dernier || etat != avant) {
+            float pres[3] = {0};
+            if (pilote && params) a_l_ecran(c, vm, moi, params + 0x30, pres);
+            uint64_t image = 0;
+            api->game_clock(&image, NULL);
+            api->log("reticle %llx frame %llu at %llu ms: flying %d (hidden %d, movement %d, forced camera %d), far (%.4f, %.4f, %.1f), "
+                     "near (%.4f, %.4f, %.1f)", (unsigned long long)moi, (unsigned long long)image, (unsigned long long)t, pilote, etat & 1,
+                     mouvement, camera, loin[0], loin[1], loin[2], pres[0], pres[1], pres[2]);
+            dernier = t, avant = etat;
         }
     }
     memcpy(c->x, garde, sizeof garde);
@@ -356,17 +429,15 @@ static void sur_touches(SarCpu *c) {
     const uint64_t moi = instance(c->x[0], &vm);
     api->call_original(c);
     if (!moi) return;
-    Valeur etat, compte = {{0}};
+    Valeur etat, compte;
     memcpy(&etat, sar_guest_ptr(moi + 0x138), sizeof etat);
     if (etat.o[16] != 0x12) return;
     uint64_t garde[31];
     memcpy(garde, c->x, sizeof garde);
     const uint64_t vaisseau = api->call(c, fonction(F_COMPOSANT), 4, (uint64_t)(uintptr_t)&etat, lire64(moi + 8), vm, 0ull);
     if (vaisseau && lire64(vaisseau)) {
-        c->x[8] = (uint64_t)(uintptr_t)&compte;
-        api->call(c, fonction(F_PROPRIETE), 5, vm, (uint64_t)(uintptr_t)&etat, g_main + NOM_ENNEMIS, (uint64_t)CLE_ENNEMIS, 0ull);
-        int32_t n;
-        memcpy(&n, compte.o, sizeof n);
+        propriete(c, vm, &etat, P_ENNEMIS, &compte);
+        const int32_t n = entier(&compte);
         static struct { uint64_t vaisseau; int32_t n; } vus[4];   // un par vaisseau suivi (écran partagé)
         int k = 0;
         while (k < 3 && vus[k].vaisseau != vaisseau && vus[k].vaisseau) k++;
@@ -426,7 +497,7 @@ static void filtre(SarPad *p, void *user) {
         // Un bouton qui tirait ne valide rien dans le menu qui suit : dès la pause, ou dès que le réticule ne donne plus
         // de nouvelles, plus aucun appui n'est envoyé tant qu'il reste tenu.
         if (etat && (p->buttons & B(SAR_PAD_PLUS))) etat = 2;
-        const int frais = vol && t - atomic_load(&g_reticule_ms) < PERIME;
+        const int frais = vol && t - atomic_load(&g_pilote_ms) < PERIME;
         if (!etat && frais) etat = 1;
         if (etat) p->buttons &= ~(bouton | (frais ? B(SAR_PAD_A) : 0));
         if (etat == 1 && frais) {
@@ -443,8 +514,10 @@ static void filtre(SarPad *p, void *user) {
     if (reglage(R_STICK_DROIT) && !g_souris) {
         static const uint64_t gestes[] = {0, B(SAR_PAD_X), B(SAR_PAD_B), B(SAR_PAD_DOWN), B(SAR_PAD_UP)};
         const int ax = abs(p->rx), ay = abs(p->ry), m = ax > ay ? ax : ay;
+        const int avant = sens;
         if (m < 12000) sens = 0;                       // une direction prise reste, jusqu'au retour du stick
         else if (!sens && m > 18000) sens = ay >= ax ? (p->ry > 0 ? 1 : 2) : (p->rx < 0 ? 3 : 4);
+        if (g_trace && sens != avant) api->log("right stick: move %d at %llu ms", sens, (unsigned long long)t);
         p->rx = p->ry = 0;
         p->buttons &= ~(0xFull << 20);                 // les directions du stick droit, dites aussi en boutons
         p->buttons |= gestes[sens];
@@ -627,7 +700,7 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     }
 
     int moteur_sur = 1;
-    for (int f = F_ENTITE; f < F_NB; f++) moteur_sur &= intacte(f);
+    for (int f = F_POSITION; f < F_NB; f++) moteur_sur &= intacte(f);
     const int coups = intacte(F_COUP) && a->override_address(fonction(F_COUP), sur_coup);
     const int reticule = moteur_sur && intacte(F_RETICULE) && a->override_address(fonction(F_RETICULE), sur_reticule);
     const int touches = moteur_sur && intacte(F_TOUCHES) && a->override_address(fonction(F_TOUCHES), sur_touches);
