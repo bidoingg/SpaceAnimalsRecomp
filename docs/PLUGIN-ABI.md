@@ -41,7 +41,7 @@ game process has exited (`on_exit` runs just before).
 
 Other switches: `RECOMP_MODS_DIR=<dir>` (mods somewhere else, for development), `RECOMP_NO_MODS=1` (start the game
 with no plugin whatever recomp.ini says), `RECOMP_DUMP_SYMBOLS=<file>` (below). The shader survey of a build runs with
-a hidden window and never loads plugins. With no mod enabled the loader returns at once: players without mods pay
+a hidden window and never loads plugins (`RECOMP_HIDDEN_MODS=1` loads them all the same, for tests). With no mod enabled the loader returns at once: players without mods pay
 nothing.
 
 ### Launcher Mods page
@@ -162,6 +162,23 @@ pushed today; players 2-8 follow "several controllers at once" on the roadmap an
 `session_lock(1)` stops RECOMP_KEY_SCRIPT, RECOMP_INPUT_RECORD and autopress while held (mkw-recomp's `hacks_lock`)
 and logs a warning when the virtual screen is not at 60 Hz: online peers must step at the console's rate, and the
 refresh rate changes only at the next launch, so the mod should tell the player.
+
+## Over the game (extension "hud", version 1)
+
+`runtime/plugin/sar_hud.h`, `runtime/os/hud_mods.cpp`; SpaceAnimalsRecomp's own, mkw-recomp has no counterpart. For a mod
+that answers the player during play, with no menu open:
+
+- **Drawing.** `on_draw` keeps one callback per plugin, `show(ms)` asks for the overlay for that long. The callback runs
+  on the present thread, guarded like a UI callback; its shapes are copied, and drawn only if it returned. Positions are
+  pixels of the game's picture, without the borders of a window of another shape. Nothing is drawn while F1 is open.
+- **Rumble.** `rumble(low, high, ms)`: the stronger of the pulse and the game's own value goes to the pads.
+- **Sound.** `sound_create` copies up to 5 s at 48 kHz (32 sounds), `sound_play` mixes up to 16 at once over the game's
+  output, before the clamp: the game's volume setting applies.
+- **Cutscene bars.** `cutscene_bars(0)` leaves out the game's own black rectangles at the top and bottom of a cutscene,
+  as long as one plugin asks for it.
+- **Engine variables.** `engine_variable` adds a line (true, false or a number) to the variables file the engine reads
+  at start; only before the game's code runs. The runtime's own variables, `RECOMP_CVARS` and a file in
+  `romfs_override` win, and the log says which request was left out.
 
 ## UI (extension "ui", version 1)
 
@@ -291,6 +308,8 @@ Version 1, this document's first implementation:
 - `runtime/plugin/sar_ui.h`, `runtime/os/ui_coeur.cpp` (+ `ui_coeur.h`, `ui_hote.h`): extension "ui", the part both
   hosts share; `runtime/os/ui_mods.cpp` (+ `ui_mods.h`): the in-game menu; `recomp/launcher/greffons.cpp` (+
   `greffons.h`) and `dessin.cpp`: the start screen (see "UI").
+- `runtime/plugin/sar_hud.h`, `runtime/os/hud_mods.cpp` (+ `hud_mods.h`): extension "hud" (see "Over the game").
+- `tools/plugin/starfox-extras`: a mod that uses overrides, the input filter, an options page and "hud".
 
 The game-specific work (the network, NPLN redirection, which addresses to hook) is the mod's,
 in its own repository.

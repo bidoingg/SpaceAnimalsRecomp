@@ -23,6 +23,7 @@
 // cherchée que là, sans y être, et seules les manettes Xbox marchaient. Joy-Con : une paire est réunie en une manette
 // (SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS) ; un Joy-Con seul se tient à l'horizontale, comme une petite manette.
 #include "gfx.h"
+#include "hud_mods.h"
 #include "menu.h"
 #include "plugin.h"
 #include "settings.h"
@@ -338,8 +339,9 @@ void appliquer_vibrations(bool actif) {
         std::lock_guard<std::mutex> lk(g_vib_lk);
         memcpy(v, g_vib, sizeof v);
     }
-    if (!actif || settings().vibration <= 0) memset(v, 0, sizeof v);   // fenêtre en arrière-plan : rien
-    const float bas = std::max(v[0][0], v[1][0]), haut = std::max(v[0][2], v[1][2]);
+    float bas = std::max(v[0][0], v[1][0]), haut = std::max(v[0][2], v[1][2]);
+    hud::secousse(&bas, &haut);   // celle d'un mod s'ajoute à la vibration du jeu
+    if (!actif || settings().vibration <= 0) bas = haut = 0;   // fenêtre en arrière-plan : rien
     const uint64_t t = GetTickCount64();
     if (g_sdl) {
         for (Pad& p : g_pads) {

@@ -91,9 +91,10 @@ Better to know before you start:
 
 - **Asset replacement** (textures, models, music, the game's text files): there is no layer for it, and nothing in
   the runtime redirects the game's files for a mod.
-- **A HUD drawn over gameplay**: a plugin can show a notice (one line at the top), toasts, questions and popups
-  (the game takes no input while a popup shows). Free drawing (canvases) works only inside the mod's own pages, in
-  the F1 menu.
+- **Pictures over gameplay**: a plugin can draw simple shapes and text over the game
+  ([the "hud" extension](#drawing-rumble-and-sound-over-the-game-the-hud-extension)), show a notice, toasts, questions
+  and popups (the game takes no input while a popup shows). Textures work only inside the mod's own pages, in the F1
+  menu.
 - **Scripting languages**: plugins are native code; there is no Lua or similar.
 - **Overrides added after start**: only from `sar_plugin_init` or an `on_game_loaded` callback.
 - **Calling game code from your own threads**: hand the work to `on_guest_frame` or to an override instead.
@@ -576,6 +577,33 @@ static void swap_a_b(SarPad *pad, void *user) {
 // in sar_plugin_init: a->input_filter(swap_a_b, NULL);
 ```
 
+### Drawing, rumble and sound over the game: the "hud" extension
+
+`recomp/runtime/plugin/sar_hud.h`. `sar_hud_get(api)` gives its table, or NULL on a runtime that does not have it: go
+on without it, or decline.
+
+| Entry | What it does |
+|---|---|
+| `on_draw(draw, user)`, `show(ms)` | `draw` runs for each frame shown during the next `ms` milliseconds, menu closed: lines, polygons, circles and text, in pixels of the game's picture |
+| `rumble(low, high, ms)` | a pulse added to the game's own rumble; the player's rumble setting applies |
+| `sound_create(samples, frames, channels)`, `sound_play(sound, volume, pan)` | your own sounds, 48 kHz, over the game's |
+| `cutscene_bars(0 / 1)` | hides or shows the black bars of the cutscenes |
+| `engine_variable(name, value)` | an engine variable (true, false or a number), read by the engine at start: only from `sar_plugin_init` or `on_game_loaded` |
+
+```c
+#include "plugin/sar_hud.h"
+
+static const SarHudApi *hud;
+static void draw(const SarHudCanvas *c, void *user) {   // present thread: keep it short, call no game code
+    (void)user;
+    c->circle(c, c->width / 2, c->height / 2, 20 * c->scale, 2 * c->scale, 0xFF00FF00u);   // 0xAABBGGRR
+}
+// in sar_plugin_init:   hud = sar_hud_get(a); if (hud) hud->on_draw(draw, NULL);
+// then, from any thread: hud->show(500); hud->rumble(0.2f, 0.5f, 60);
+```
+
+`tools/plugin/starfox-extras` is a whole mod made with it.
+
 ### Threads, in short
 
 - Game threads are ordinary PC threads with no global lock: an override may block (on a socket, a download), but the
@@ -825,6 +853,7 @@ no log file of its own: `api->log` and `ui->log` write into the host's log. If y
   even to `0`; the launcher only when it is set to something other than `0`: use `1`.)
 - `RECOMP_MODS=a,b` and `--mod <id>`: enable mods for one run, on top of `recomp.ini`.
 - `RECOMP_MODS_DIR=<folder>`: load mods from your development folder (their `hooks.txt` is not built).
+- `RECOMP_WINDOW_HIDDEN=1` with `RECOMP_HIDDEN_MODS=1`: run the game with no window on screen, mods loaded.
 - `RECOMP_DUMP_SYMBOLS=<file>`: write the game's exports and function starts at start-up.
 
 ### When something goes wrong

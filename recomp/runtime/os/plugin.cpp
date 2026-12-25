@@ -15,6 +15,7 @@
 #include "plugin.h"
 
 #include "hos.h"
+#include "hud_mods.h"
 #include "menu.h"
 #include "settings.h"
 #include "plugin/sar_plugin.h"
@@ -397,7 +398,10 @@ int lire_g(const char* k, char* out, size_t cap) { return reglage_lire(I, k, out
 template <int I>
 int ecrire_g(const char* k, const char* v) { return reglage_ecrire(I, k, v); }
 template <int I>
-const void* extension_g(const char* nom, uint32_t version) { return ui_extension(I, nom, version); }   // ui_mods.cpp
+const void* extension_g(const char* nom, uint32_t version) {   // hud_mods.cpp, ui_mods.cpp
+    const void* h = hud::extension(I, nom, version);
+    return h ? h : ui_extension(I, nom, version);
+}
 struct Propres {
     void (*log)(const char*, ...);
     int (*lire)(const char*, char*, size_t);
@@ -815,7 +819,7 @@ void remplir_api(int i, const std::string& version) {
     a.input_filter = api_input_filter;
     a.on_guest_frame = api_on_guest_frame;
     a.session_lock = api_session_lock;
-    a.extension = kPropres[(size_t)i].extension;   // « ui » (ui_mods.cpp)
+    a.extension = kPropres[(size_t)i].extension;   // « ui » (ui_mods.cpp), « hud » (hud_mods.cpp)
     a.vreg_get = api_vreg_get;
     a.vreg_set = api_vreg_set;
     a.fiber_to_thread = api_fiber_to_thread;
@@ -856,6 +860,7 @@ bool charger_greffon(const std::string& mod, const std::string& dossier, const s
     if (r != 0) {
         refuser_inscriptions(i);
         ui_oublier(i);
+        hud::oublier(i);
         *msg = mod + ": " + (message && *message ? message : "the plugin declined to load (code " + std::to_string(r) + ")");
         // la bibliothèque reste chargée : un fil qu'elle aurait lancé avant de refuser ne doit pas perdre son code
         g.lib = nullptr;
@@ -935,13 +940,15 @@ void plugin_chemin_journal(const char* chemin) {
 void plugin_charger(int argc, char** argv) {
     const char* dump = getenv("RECOMP_DUMP_SYMBOLS");
     std::vector<std::string> mods = mods_actives(argc, argv);
-    // relevé des shaders pendant la construction (preparer.py, fenêtre cachée) et RECOMP_NO_MODS : aucun greffon
-    if (!mods.empty() && (getenv("RECOMP_WINDOW_HIDDEN") || getenv("RECOMP_NO_MODS"))) {
+    // relevé des shaders pendant la construction (preparer.py, fenêtre cachée) et RECOMP_NO_MODS : aucun greffon ;
+    // RECOMP_HIDDEN_MODS=1 : les greffons même fenêtre cachée (essais d'un mod sans écran)
+    const bool cachee = getenv("RECOMP_WINDOW_HIDDEN") && !getenv("RECOMP_HIDDEN_MODS");
+    if (!mods.empty() && (cachee || getenv("RECOMP_NO_MODS"))) {
         HLOG("mod", "%zu mod(s) enabled but not loaded (%s)", mods.size(),
              getenv("RECOMP_NO_MODS") ? "RECOMP_NO_MODS" : "hidden window: shader survey of the build");
         mods.clear();
     }
-    if (mods.empty() && !getenv("RECOMP_NO_MODS") && !getenv("RECOMP_WINDOW_HIDDEN"))
+    if (mods.empty() && !getenv("RECOMP_NO_MODS") && !cachee)
         HLOG("mod", "no mod enabled");   // (chaque journal dit ainsi si la partie avait des mods)
     if (mods.empty() && !dump) return;   // sans mod : rien ne change dans la table du dispatch
 
