@@ -6,6 +6,7 @@
 // lui-même (nn::os::CreateSystemEvent appelé depuis le natif) puis signalé quand il y a de la place.
 #include "svc_util.h"
 #include "audio_out.h"
+#include "hud_mods.h"
 
 #include <algorithm>
 #include <atomic>
@@ -83,6 +84,7 @@ void mix(float* out, uint32_t n) {
             if (s.event && s.fill < s.capacity) sig.push_back(s.event);
         }
     }
+    hud::mixer(out, n, ch);   // sons des mods, par-dessus le mixage du jeu
     float peak = 0.0f;
     for (uint32_t i = 0; i < ch * n; i++) {
         out[i] = std::clamp(out[i], -1.0f, 1.0f);

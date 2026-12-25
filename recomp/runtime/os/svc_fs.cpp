@@ -6,6 +6,7 @@
 #include <cmath>
 #include <chrono>
 #include "svc_util.h"
+#include "hud_mods.h"
 #include "settings.h"
 
 #ifdef _WIN32
@@ -160,6 +161,8 @@ struct Romfs {
                     std::vector<std::pair<std::string, std::string>> add;
                     if (txt.find("out.desired_frame_time") == std::string::npos) add.push_back({"out.desired_frame_time", "0.004"});
                     for (auto& kv : recomp_cvars()) add.push_back(kv);
+                    for (auto& kv : hud::variables_moteur())   // mods : jamais à la place d'une entrée du recomp
+                        if (std::none_of(add.begin(), add.end(), [&](const auto& a) { return a.first == kv.first; })) add.push_back(kv);
                     if (const char* e = getenv("RECOMP_CVARS")) {
                         std::string all = e;
                         for (size_t p0 = 0; p0 < all.size();) {

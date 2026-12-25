@@ -46,6 +46,7 @@ inline void* GetProcAddress(HMODULE m, const char* nom) { return dlsym(m, nom); 
 #include "dlss.h"
 #include "fsr.h"
 #include "dlss_spirv.h"
+#include "hud_mods.h"
 #include "menu.h"
 #include "menu_vk.h"
 
@@ -6134,6 +6135,40 @@ void skip(const char* why, const std::string& label) {
         HLOG("vk", "draw skipped (%s): '%s'", why, label.c_str());
 }
 
+// Bande noire d'une cinématique (un mod peut les couper : hud_mods.h) : un rectangle d'interface et son liseré (30
+// indices), toute la largeur, de 2,5 à 20 % de la hauteur, collé au bord haut ou bas, ou au-delà quand il glisse à
+// l'entrée et à la sortie. Le voile de fondu couvre toute la hauteur : il reste. Boîte des sommets lus par ses index
+// (attribut 0, position dans le canevas), passée par la transformation du shader de sommets (banque 3 : x·c[8] + c[0],
+// y·c[9] + c[1]).
+// D'après DavidEscalante/SpaceAnimalsRecomp-macOS (GPL-3.0), vk_render.cpp, ui_rect et bande_cinematique.
+bool bande_cinematique(const nvn::GfxState& s, const DrawCall& d, const std::string& label) {
+    if (d.kind != DrawCall::Elements || d.count != 30 || !d.index_addr || s.nattr < 1) return false;
+    if (label.find("vui.frag") == std::string::npos && label.find("vui_depth_mask") == std::string::npos) return false;
+    const uint32_t a = s.attribs[0], st = (a >> 10) & 0x1f, off = a >> 15;
+    if (st >= (uint32_t)s.nstream || !s.vb[st].addr) return false;
+    const VkFormat f = vertex_format(a & 0x3ff);
+    if (f != VK_FORMAT_R32G32_SFLOAT && f != VK_FORMAT_R32G32B32_SFLOAT && f != VK_FORMAT_R32G32B32A32_SFLOAT) return false;
+    const nvn::Range& u = s.ubo[0][0];
+    const uint32_t isz = d.index_type == 1 ? 2 : d.index_type == 2 ? 4 : 1, pas = s.streams[st][0];
+    const uint64_t ia = d.index_addr + (uint64_t)d.first * isz;
+    if (!u.addr || u.size < 40 || !mem_valid(u.addr, 40) || !mem_valid(ia, 30 * isz)) return false;
+    const float* c = (const float*)u.addr;
+    float e[4] = {1e30f, -1e30f, 1e30f, -1e30f};
+    for (uint32_t i = 0; i < 30; i++) {
+        uint32_t k = 0;
+        memcpy(&k, (const void*)(ia + (uint64_t)i * isz), isz);
+        const int64_t v = (int64_t)k + d.base_vertex;
+        const uint64_t va = s.vb[st].addr + (uint64_t)v * pas + off;
+        if (v < 0 || va + 8 > s.vb[st].addr + s.vb[st].size || !mem_valid(va, 8)) return false;
+        float p[2];
+        memcpy(p, (const void*)va, 8);
+        p[0] = p[0] * c[8] + c[0], p[1] = p[1] * c[9] + c[1];
+        e[0] = std::min(e[0], p[0]), e[1] = std::max(e[1], p[0]), e[2] = std::min(e[2], p[1]), e[3] = std::max(e[3], p[1]);
+    }
+    const float h = e[3] - e[2];
+    return e[0] <= -0.995f && e[1] >= 0.995f && h >= 0.05f && h <= 0.4f && (e[3] >= 0.995f || e[2] <= -0.995f);
+}
+
 // RECOMP_SKIP=motif1,motif2 (diagnostic) : ignore les dessins et calculs dont l'étiquette du programme
 // contient un des motifs, ou dont un shader a cette empreinte (ex. « volumetric_fog », « 24be96fb87506555 »).
 bool user_skip(const std::string& label, const ShaderMod* a, const ShaderMod* b = nullptr) {
@@ -7306,6 +7341,7 @@ void draw_verrouille(const DrawCall& d, DrawTimer& dtm) {
             return;
         }
     }
+    if (hud::bandes_coupees() && bande_cinematique(s, d, pp->label)) return;
     const nvn::ProgramInfo& prog = *pp;
     // cibles
     Image* rts[8] = {};
@@ -9127,6 +9163,7 @@ bool present(uint64_t texkey, uint64_t frame, const int32_t* crop) {
             else dh = (int)((int64_t)W * ch / cw);
         }
         const int dx = (W - dw) / 2, dy = (H - dh) / 2;
+        hud::image_du_jeu(dx, dy, dw, dh);
         if (dw != W || dh != H) {
             VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
             vkCmdClearColorImage(g.cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &ib.subresourceRange);

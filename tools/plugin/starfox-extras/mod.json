@@ -1,0 +1,9 @@
+{
+  "id": "starfox-extras",
+  "name": "Star Fox Extras",
+  "version": "1.0.0",
+  "api": 1,
+  "game": ["2.0.0"],
+  "description": "Hit markers with sound and a controller kick, rapid fire, flying moves on the right stick, left stick curves, the mission timer, cutscenes without black bars, and the developers' hidden menu.",
+  "homepage": "https://github.com/bidoingg/SpaceAnimalsRecomp"
+}

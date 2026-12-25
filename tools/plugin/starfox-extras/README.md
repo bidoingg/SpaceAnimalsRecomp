@@ -1,0 +1,50 @@
+# Star Fox Extras
+
+A mod for SpaceAnimalsRecomp and a worked example of the plugin API: hit markers and a few options that answer common
+wishes about the game. Everything is set in **F1 > Mods > Options** (or on the start screen's MODS page) and takes
+effect at once, except where noted.
+
+| Option | What it does | At first |
+|---|---|---|
+| Hit marker | A mark on the reticle when one of your shots does damage: Arwing wings, lock-on corners or a classic X | on |
+| Mark kills | A bigger orange mark with its own sound when an enemy goes down | on |
+| Sound volume | The sounds of a hit and of a kill (made by the mod: nothing comes from the game) | 60 % |
+| Controller kick | A short rumble with each hit, stronger with a kill | medium |
+| Rapid fire | Holding a button presses fire for you, 5 to 15 times a second | on ZR, 10 a second |
+| Moves on the right stick | Up: boost. Down: brake. Left: U-turn. Right: somersault | on |
+| Left stick curve | As in the game, precise, linear or lively | as in the game |
+| Mission timer | The game's own timer, hidden on the console. Next start | off |
+| Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
+| Developers' hidden menu | The Eclipse Debug menu (mission select, unlocks, cheats). It writes to your save: copy your save folder first | off |
+
+The control options work only while you fly: menus and cutscenes get the controller as it is. Turn rapid fire off
+before an online match.
+
+## Build and install
+
+It needs a SpaceAnimalsRecomp with the "hud" extension (`recomp/runtime/plugin/sar_hud.h`), and update 1.2.0 of the
+game. From the root of the repository:
+
+```
+gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -I recomp/runtime -o starfox-extras.dll tools/plugin/starfox-extras/starfox_extras.c
+gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I recomp/runtime -o libstarfox-extras.so tools/plugin/starfox-extras/starfox_extras.c -lm
+```
+
+Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
+MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
+
+## How it works
+
+The game's scripts are called through pointers, so `override_address` sees them without a `hooks.txt`:
+
+- `shot_hit` of `global_mission_state`: the game counts a shot of the player's that hit. The mod runs the original, and
+  shows the marker when the count went up.
+- the per-frame update of `target_reticle`: the mod runs the original, then asks the engine where the reticle is on
+  screen. A recent update also means that the player is flying.
+- the HUD's hit counter reads `enemies_killed`: when it goes up, an enemy went down.
+
+The first instructions of each function are compared before anything is replaced: another build of the game loses the
+option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills and the reticle's position to the log.
+
+The hidden menu comes from pull request 101 of SpaceAnimalsRecomp (Freddy Diaz), the option for the black bars from
+DavidEscalante's fork for macOS; both GPL-3.0, like this mod.
