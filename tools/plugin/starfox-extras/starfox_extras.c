@@ -492,10 +492,10 @@ static void condition_dev(SarCpu *c) {
 #define ZONE_MORTE (7849.0f / 32767.0f)   // celle du runtime (input.cpp) pour le stick gauche
 #define PERIME 80                         // ms sans nouvelle du réticule : le jeu est peut-être déjà dans un menu
 static int g_souris;   // mode souris du runtime (réglage mouse_keyboard) : la souris du PC y est un Joy-Con 2 posé
-static _Atomic uint64_t g_souris_ms;      // le dernier mouvement de la souris ; 0 : Joy-Con levé (fenêtre sans le focus)
-// Le jeu passe à la visée à la souris quand ce Joy-Con posé bouge, et prend alors d'autres commandes (propulsion et frein
-// au stick droit) : le tir rapide et les gestes du stick droit s'effacent. Sans mouvement, le joueur est à la manette.
-static int a_la_souris(uint64_t t) { return g_souris && age(t, &g_souris_ms) < 10000; }
+static atomic_int g_souris_bouge;          // il a bougé depuis qu'il est posé (levé : la fenêtre n'a plus le focus)
+// Le jeu passe à la visée à la souris quand ce Joy-Con posé bouge, et y reste tant qu'il est posé, avec d'autres commandes
+// (propulsion et frein au stick droit, bombe sur A, B, X et Y) : le tir rapide et les gestes du stick droit s'effacent.
+static int a_la_souris(void) { return g_souris && atomic_load(&g_souris_bouge); }
 // nn::hid::GetJcmsStates(états, nombre, poignée) → nombre rendu, le plus récent d'abord ; un état fait 0x20 octets :
 // déplacement +0x10 et +0x14, attributs +0x18 (bit 1 : posé). Poignée : manette, puis côté (1 : droit).
 static void sur_souris(SarCpu *c) {
@@ -503,12 +503,8 @@ static void sur_souris(SarCpu *c) {
     if ((int)api->call_original(c) < 1 || !etats || !poignee || *(const uint8_t *)sar_guest_ptr(poignee + 1) != 1) return;
     int32_t d[3];   // x, y, attributs
     memcpy(d, sar_guest_ptr(etats + 0x10), sizeof d);
-    if (!(d[2] & 2)) {
-        atomic_store(&g_souris_ms, 0);
-    } else if (d[0] || d[1]) {
-        const uint64_t t = maintenant_ms();
-        atomic_store(&g_souris_ms, t ? t : 1);
-    }
+    if (!(d[2] & 2)) atomic_store(&g_souris_bouge, 0);
+    else if (d[0] || d[1]) atomic_store(&g_souris_bouge, 1);
 }
 
 // La courbe porte sur l'inclinaison, pas sur chaque axe : la direction reste celle du joueur, et le bord reste le bord.
@@ -530,7 +526,7 @@ static void filtre(SarPad *p, void *user) {
     static int etat;            // tir rapide : 0 bouton relâché, 1 il tire, 2 retenu jusqu'au relâchement
     static int sens;            // direction tenue du stick droit : 0 aucune, 1 haut, 2 bas, 3 gauche, 4 droite
     const uint64_t t = maintenant_ms();
-    const int vol = en_vol(t), souris = a_la_souris(t);
+    const int vol = en_vol(t), souris = a_la_souris();
 
     static const uint64_t boutons[] = {0, B(SAR_PAD_ZR), B(SAR_PAD_ZL), B(SAR_PAD_R), B(SAR_PAD_L), B(SAR_PAD_STICK_L),
                                        B(SAR_PAD_STICK_R), B(SAR_PAD_A)};
@@ -685,7 +681,7 @@ static void options(const SarUiBuilder *b, void *user) {
     if (jeu && (reglage(R_MARQUEUR) || reglage(R_ABATTU))) b->canvas(b, "preview", 0, hauteurs[reglage(R_TAILLE)], apercu, NULL);
 
     b->section(b, "Controls in flight");
-    if (g_souris) b->text(b, SAR_UI_TONE_DIM, "The mouse controls are on: while you steer with the mouse, rapid fire and the right stick's moves do nothing.");
+    if (g_souris) b->text(b, SAR_UI_TONE_DIM, "The mouse controls are on: once the mouse moves, rapid fire and the right stick's moves do nothing until the window loses focus.");
     static const char *const boutons[] = {"Off", "ZR (RT or R2)", "ZL (LT or L2)", "R (RB or R1)", "L (LB or L1)", "Left stick click", "Right stick click", "The fire button"};
     static const char *const cadences[] = {"5 a second", "7.5 a second", "As fast as the game allows"};
     choix(b, R_TIR, "Rapid fire", "Hold this button to keep firing. It no longer does what it did before: with ZR, tilt right with R. "

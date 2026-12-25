@@ -18,9 +18,9 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Developers' hidden menu | The Eclipse Debug menu: press minus on the main menu (mission select, unlocks) or in the pause menu (cheats). It writes to your save: copy your save folder first | off |
 
 The control options work only while you fly: menus and cutscenes get the controller as it is (a rapid fire button still
-held when a menu opens does nothing until you let go). While you steer with the mouse (the runtime's mouse controls),
-rapid fire and the right stick's moves do nothing: the game has other controls there. Turn rapid fire off before an online
-match.
+held when a menu opens does nothing until you let go). With the runtime's mouse controls on, the game takes other
+controls from the first movement of the mouse until its window loses focus: rapid fire and the right stick's moves do nothing
+meanwhile. Turn rapid fire off before an online match.
 
 ## Build and install
 
