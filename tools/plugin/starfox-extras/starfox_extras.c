@@ -188,7 +188,7 @@ static int marqueur(Toile *t, int genre, int style, int taille, float ms, float 
 // ------------------------------------------------------------------------------------------------------ dans la partie
 
 // Le réticule à l'écran, de 0 à 1 : x et y dans un seul mot, écrits par un fil du jeu, lus par le fil d'affichage.
-static _Atomic uint64_t g_reticule, g_reticule_ms;
+static _Atomic uint64_t g_reticule, g_reticule_ms, g_reticule_calcule;   // la dernière : pas encore à l'écran
 static _Atomic uint64_t g_pilote_ms;               // la dernière image où le joueur pilotait
 static _Atomic uint64_t g_coup_ms, g_abattu_ms;   // le dernier coup au but, le dernier ennemi abattu
 static _Atomic uint64_t g_son_ms;                  // le dernier son d'un coup au but
@@ -410,7 +410,9 @@ static void sur_reticule(SarCpu *c) {
         if (params && a_l_ecran(c, vm, moi, params + 0x48, loin)) {
             uint64_t mot;
             memcpy(&mot, loin, sizeof mot);
-            atomic_store(&g_reticule, mot);
+            // L'image montrée a une étape de retard sur le script : sans cela le marqueur devance le réticule en virage.
+            const uint64_t avant = atomic_exchange(&g_reticule_calcule, mot);
+            atomic_store(&g_reticule, age(t, &g_reticule_ms) < 100 ? avant : mot);
             atomic_store(&g_reticule_ms, t ? t : 1);
         } else {
             atomic_store(&g_reticule_ms, 0);   // looping : le réticule sort de l'image
