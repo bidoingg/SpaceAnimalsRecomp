@@ -468,7 +468,9 @@ static void sur_touches(SarCpu *c) {
 // chargement ne finit jamais. Elle porte le nom du bouton qui la pose : le Hangar garde la réponse du jeu.
 static int est_hangar(uint64_t x0) {
     static const char hangar[] = "Hangar Debug";
-    const uint64_t vm = x0 ? lire64(x0) : 0, bloc = vm ? lire64(vm + 8) : 0, nom = bloc ? lire64(bloc + 0x30) : 0;
+    const uint64_t vm = x0 ? lire64(x0) : 0, bloc = vm ? lire64(vm + 8) : 0, params = bloc ? lire64(bloc + 0x30) : 0;
+    if (!params || *(const uint8_t *)sar_guest_ptr(params + 0x10) != 0xf) return 0;   // le premier paramètre, un texte
+    const uint64_t nom = lire64(params);
     if (!nom) return 0;
     const char *s = sar_guest_ptr(nom);
     for (int i = 0; i < 96 && s[i]; i++)
@@ -489,7 +491,25 @@ static void condition_dev(SarCpu *c) {
 #define B(b) (1ull << (b))
 #define ZONE_MORTE (7849.0f / 32767.0f)   // celle du runtime (input.cpp) pour le stick gauche
 #define PERIME 80                         // ms sans nouvelle du réticule : le jeu est peut-être déjà dans un menu
-static int g_souris;   // mode souris du runtime : le jeu y prend d'autres commandes (propulsion et frein au stick droit)
+static int g_souris;   // mode souris du runtime (réglage mouse_keyboard) : la souris du PC y est un Joy-Con 2 posé
+static _Atomic uint64_t g_souris_ms;      // le dernier mouvement de la souris ; 0 : Joy-Con levé (fenêtre sans le focus)
+// Le jeu passe à la visée à la souris quand ce Joy-Con posé bouge, et prend alors d'autres commandes (propulsion et frein
+// au stick droit) : le tir rapide et les gestes du stick droit s'effacent. Sans mouvement, le joueur est à la manette.
+static int a_la_souris(uint64_t t) { return g_souris && age(t, &g_souris_ms) < 10000; }
+// nn::hid::GetJcmsStates(états, nombre, poignée) → nombre rendu, le plus récent d'abord ; un état fait 0x20 octets :
+// déplacement +0x10 et +0x14, attributs +0x18 (bit 1 : posé). Poignée : manette, puis côté (1 : droit).
+static void sur_souris(SarCpu *c) {
+    const uint64_t etats = c->x[0], poignee = c->x[2];
+    if ((int)api->call_original(c) < 1 || !etats || !poignee || *(const uint8_t *)sar_guest_ptr(poignee + 1) != 1) return;
+    int32_t d[3];   // x, y, attributs
+    memcpy(d, sar_guest_ptr(etats + 0x10), sizeof d);
+    if (!(d[2] & 2)) {
+        atomic_store(&g_souris_ms, 0);
+    } else if (d[0] || d[1]) {
+        const uint64_t t = maintenant_ms();
+        atomic_store(&g_souris_ms, t ? t : 1);
+    }
+}
 
 // La courbe porte sur l'inclinaison, pas sur chaque axe : la direction reste celle du joueur, et le bord reste le bord.
 static void courber(int32_t *px, int32_t *py, float e, int vif) {
@@ -510,11 +530,11 @@ static void filtre(SarPad *p, void *user) {
     static int etat;            // tir rapide : 0 bouton relâché, 1 il tire, 2 retenu jusqu'au relâchement
     static int sens;            // direction tenue du stick droit : 0 aucune, 1 haut, 2 bas, 3 gauche, 4 droite
     const uint64_t t = maintenant_ms();
-    const int vol = en_vol(t);
+    const int vol = en_vol(t), souris = a_la_souris(t);
 
     static const uint64_t boutons[] = {0, B(SAR_PAD_ZR), B(SAR_PAD_ZL), B(SAR_PAD_R), B(SAR_PAD_L), B(SAR_PAD_STICK_L),
                                        B(SAR_PAD_STICK_R), B(SAR_PAD_A)};
-    const uint64_t bouton = g_souris ? 0 : boutons[reglage(R_TIR)];
+    const uint64_t bouton = souris ? 0 : boutons[reglage(R_TIR)];
     if (!(p->buttons & bouton)) {
         etat = 0;
     } else {
@@ -539,7 +559,7 @@ static void filtre(SarPad *p, void *user) {
         return;
     }
 
-    if (reglage(R_STICK_DROIT) && !g_souris) {
+    if (reglage(R_STICK_DROIT) && !souris) {
         static const uint64_t gestes[] = {0, B(SAR_PAD_X), B(SAR_PAD_B), B(SAR_PAD_DOWN), B(SAR_PAD_UP)};
         const int ax = abs(p->rx), ay = abs(p->ry), m = ax > ay ? ax : ay;
         const int avant = sens;
@@ -661,11 +681,11 @@ static void options(const SarUiBuilder *b, void *user) {
         changer(R_VOLUME, vol < 0 ? 0 : vol > 100 ? 100 : (int)(vol + 0.5));
     static const char *const forces[] = {"Off", "Light", "Medium", "Strong"};
     choix(b, R_SECOUSSE, "Controller kick", "A short rumble when a shot does damage, on top of the game's own rumble.", forces);
-    static const float hauteurs[] = {130, 165, 220};   // la marque d'un ennemi abattu, au plus large
+    static const float hauteurs[] = {130, 165, 205};   // la marque d'un ennemi abattu, au plus large
     if (jeu && (reglage(R_MARQUEUR) || reglage(R_ABATTU))) b->canvas(b, "preview", 0, hauteurs[reglage(R_TAILLE)], apercu, NULL);
 
     b->section(b, "Controls in flight");
-    if (g_souris) b->text(b, SAR_UI_TONE_DIM, "The mouse controls are on: rapid fire and the right stick's moves are for a controller, and do nothing now.");
+    if (g_souris) b->text(b, SAR_UI_TONE_DIM, "The mouse controls are on: while you steer with the mouse, rapid fire and the right stick's moves do nothing.");
     static const char *const boutons[] = {"Off", "ZR (RT or R2)", "ZL (LT or L2)", "R (RB or R1)", "L (LB or L1)", "Left stick click", "Right stick click", "The fire button"};
     static const char *const cadences[] = {"5 a second", "7.5 a second", "As fast as the game allows"};
     choix(b, R_TIR, "Rapid fire", "Hold this button to keep firing. It no longer does what it did before: with ZR, tilt right with R. "
@@ -714,6 +734,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     if (souris) sscanf(souris, " %7[A-Za-z0-9]", mot);
     for (size_t k = 0; k < sizeof vrais / sizeof *vrais; k++) g_souris |= !_stricmp(mot, vrais[k]);
 #endif
+    if (g_souris && !a->override_symbol("_ZN2nn3hid13GetJcmsStatesEPNS0_9JcmsStateEiRKNS0_10JcmsHandleE", sur_souris))
+        a->log("the mouse can't be watched: rapid fire and the right stick's moves work all the time");
 
     hud = sar_hud_get(a);
     if (hud) {
@@ -735,8 +757,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     const int dev = intacte(F_DEV_1) && intacte(F_DEV_2) && a->override_address(fonction(F_DEV_1), condition_dev) &&
                     a->override_address(fonction(F_DEV_2), condition_dev);
     if (reticule) a->input_filter(filtre, NULL);   // sans le réticule, rien ne dit si le joueur pilote
-    a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s)", coups, reticule, touches, dev,
-           reglage(R_DEV) ? "on" : "off");
+    a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s", coups, reticule, touches,
+           dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off");
     return 0;
 }
 
