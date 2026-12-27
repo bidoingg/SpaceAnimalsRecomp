@@ -398,9 +398,35 @@ static int a_l_ecran(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t ref, float p
     return p[2] > 0 && p[0] > 0 && p[0] < 1 && p[1] > 0 && p[1] < 1;   // (hors de l'image, le moteur rend le bord)
 }
 
+// Le jeu écrit ses boutons dans les textes par leur nom (« k_key_pad_a »), que game_control.glyphs relie à une image. Ici,
+// chaque nom est relié à l'image du bouton que le joueur a sous le doigt, d'après sa manette et ses réglages (recomp.ini,
+// pad_…). Décalages du moteur (build a7730d0f) : le contexte du fil, où +0xa18 mène aux textes ; +0x80 y est le fichier
+// chargé, une table de pointeurs (+0x60) et leur nombre (+0x68). Une entrée : son nom (nom_glyphe), puis une image par
+// plateforme : +0x28 par défaut, la seule que le jeu remplisse et regarde ; +0x60, celle de la PS3, garde ici celle
+// d'origine : les polices, qui prennent toutes les images des entrées, la connaissent ainsi toujours.
+enum { G_FENTE = 0xf0e24c8, G_TEXTES = 0xa18, G_FICHIER = 0x80, G_TABLE = 0x60, G_NOMBRE = 0x68, G_IMAGE = 0x28, G_ORIGINE = 0x60 };
+static uint64_t g_lire_fente;   // nn::os::GetTlsValue
+static atomic_ullong g_textes;  // ce que porte G_TEXTES, une fois trouvé
+
+// Sur un fil du jeu : le contexte est rangé par fil. Celui qui présente les images l'a sans doute, celui des scripts
+// toujours : le premier qui passe le trouve pour les autres. Les registres sont rendus tels quels.
+static uint64_t trouver_textes(SarCpu *c) {
+    uint64_t t = atomic_load(&g_textes);
+    if (t || !g_lire_fente) return t;
+    uint64_t garde[31];
+    memcpy(garde, c->x, sizeof garde);
+    const uint64_t fente = *(const uint32_t *)sar_guest_ptr(g_main + G_FENTE);
+    const uint64_t contexte = fente ? api->call(c, g_lire_fente, 1, fente) : 0;
+    memcpy(c->x, garde, sizeof garde);
+    t = contexte ? lire64(contexte + G_TEXTES) : 0;
+    if (t) atomic_store(&g_textes, t);
+    return t;
+}
+
 // Le jeu vient de placer les deux cadres du réticule : le proche, grand (paramètre du script à +0x30), et le lointain,
 // petit (+0x48). Le marqueur va sur le lointain, celui qu'on pose sur l'ennemi.
 static void sur_reticule(SarCpu *c) {
+    trouver_textes(c);
     uint64_t vm;
     const uint64_t moi = instance(c->x[0], &vm);
     api->call_original(c);
@@ -484,6 +510,7 @@ static int est_hangar(uint64_t x0) {
     return 0;
 }
 static void condition_dev(SarCpu *c) {
+    trouver_textes(c);   // dès le menu principal
     if (!reglage(R_DEV) || (c->pc == fonction(F_DEV_1) && est_hangar(c->x[0]))) {
         api->call_original(c);
         return;
@@ -493,15 +520,6 @@ static void condition_dev(SarCpu *c) {
 }
 
 // ------------------------------------------------------------------------------------------------- les icônes des boutons
-
-// Le jeu écrit ses boutons dans les textes par leur nom (« k_key_pad_a »), que game_control.glyphs relie à une image. Ici,
-// chaque nom est relié à l'image du bouton que le joueur a sous le doigt, d'après sa manette et ses réglages (recomp.ini,
-// pad_…). Décalages du moteur (build a7730d0f) : le contexte du fil, où +0xa18 mène aux textes ; +0x80 y est le fichier
-// chargé, une table de pointeurs (+0x60) et leur nombre (+0x68). Une entrée : son nom (nom_glyphe), puis une image par
-// plateforme : +0x28 par défaut, la seule que le jeu remplisse et regarde ; +0x60, celle de la PS3, garde ici celle
-// d'origine : les polices, qui prennent toutes les images des entrées, la connaissent ainsi toujours.
-enum { G_FENTE = 0xf0e24c8, G_TEXTES = 0xa18, G_FICHIER = 0x80, G_TABLE = 0x60, G_NOMBRE = 0x68, G_IMAGE = 0x28, G_ORIGINE = 0x60 };
-static uint64_t g_lire_fente;   // nn::os::GetTlsValue
 
 static const struct { const char *nom; uint8_t bouton; } kNoms[] = {
     {"pad_button_a", SAR_PAD_A}, {"k_key_pad_a", SAR_PAD_A}, {"pad_button_b", SAR_PAD_B}, {"k_key_pad_b", SAR_PAD_B},
@@ -612,13 +630,14 @@ static int poser_icones(uint64_t table, int n, int marque, const SarHudControlle
 // Chaque image présentée, sur le fil du jeu qui présente : presque toujours, rien n'a changé.
 static void sur_image(SarCpu *c, uint64_t image, void *user) {
     (void)user;
-    static uint64_t textes, essai;
+    static uint64_t essai;
+    uint64_t textes = atomic_load(&g_textes);
     if (!textes) {
         if (image < essai) return;
         essai = image + 30;
-        const uint64_t fente = *(const uint32_t *)sar_guest_ptr(g_main + G_FENTE);
-        const uint64_t contexte = fente ? api->call(c, g_lire_fente, 1, fente) : 0;
-        textes = contexte ? lire64(contexte + G_TEXTES) : 0;
+        textes = trouver_textes(c);
+        static int dit;
+        if (!textes && image > 3600 && !dit++) api->log("button icons: the game's texts were not found, its own icons stay");
         if (!textes) return;
     }
     static struct { uint64_t fichier, table; int n, marque; uint8_t place[16]; } pose;   // ce qui est relié
@@ -929,8 +948,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     const int touches = moteur_sur && intacte(F_TOUCHES) && a->override_address(fonction(F_TOUCHES), sur_touches);
     const int dev = intacte(F_DEV_1) && intacte(F_DEV_2) && a->override_address(fonction(F_DEV_1), condition_dev) &&
                     a->override_address(fonction(F_DEV_2), condition_dev);
-    g_lire_fente = a->guest_symbol("_ZN2nn2os11GetTlsValueENS0_7TlsSlotE");
-    icones = icones && g_lire_fente && intacte(F_GLYPHE) && a->on_guest_frame(sur_image, NULL);
+    if (icones && intacte(F_GLYPHE)) g_lire_fente = a->guest_symbol("_ZN2nn2os11GetTlsValueENS0_7TlsSlotE");
+    icones = g_lire_fente && a->on_guest_frame(sur_image, NULL);
     if (reticule) a->input_filter(filtre, NULL);   // sans le réticule, rien ne dit si le joueur pilote
     a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s, button icons %d", coups,
            reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones);

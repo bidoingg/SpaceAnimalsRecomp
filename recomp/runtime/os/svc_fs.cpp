@@ -6,9 +6,9 @@
 #include <cmath>
 #include <chrono>
 #include "svc_util.h"
-#include "data_zip.h"
 #include "hud_mods.h"
 #include "settings.h"
+#include "data_zip.h"
 
 #ifdef _WIN32
 #define NOMINMAX
