@@ -554,12 +554,13 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
     static Ralenti r = {.f = 1, .reserve = 1};
     static float ecrit = 1;
     static uint64_t avant, change;
-    static int appuis_avant, refuse, permis_avant;
+    static int appuis_avant, refuse, permis_avant, tenu_avant;
     const uint64_t ns = maintenant_ns();
     const float dt = avant ? (float)(ns - avant) * 1e-9f : 0;
     avant = ns;
-    const int appuis = atomic_load(&g_ralenti_appuis), appui = appuis != appuis_avant, mode = reglage(R_RALENTI);
-    appuis_avant = appuis;
+    const int appuis = atomic_load(&g_ralenti_appuis), mode = reglage(R_RALENTI), tenu = atomic_load(&g_ralenti_tenu);
+    const int appui = appuis != appuis_avant || (mode == 2 && tenu && !tenu_avant);   // ou déjà tenu quand le vol commence
+    appuis_avant = appuis, tenu_avant = tenu;
     const float gain = 0.02f * (float)atomic_exchange(&g_touches, 0) + 0.10f * (float)atomic_exchange(&g_abattus, 0);
     const uint64_t app = atomic_load(&g_app);
     static uint64_t app_dit = 1;
@@ -577,7 +578,7 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
     const int vole = mode && atomic_load(&g_pilote) && !a_plusieurs(t), permis = vole && age(t, &g_pilote_ms) < 600;
     int demande = D_RIEN;
     if (appui) demande = mode == 1 && r.actif ? D_SORTIR : D_ENTRER;
-    else if (mode == 2 && !atomic_load(&g_ralenti_tenu)) demande = D_SORTIR;
+    else if (mode == 2 && !tenu) demande = D_SORTIR;
     else if (mode == 2 && permis && !permis_avant) demande = D_ENTRER;   // bouton gardé pendant une pause
     if (g_trace && vole && !permis && permis_avant) api->log("check slow motion: no step of the game for %d ms", (int)age(t, &g_pilote_ms));
     permis_avant = permis;
