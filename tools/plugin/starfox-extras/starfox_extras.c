@@ -843,7 +843,7 @@ static void prendre_bouton(SarPad *p, uint64_t bouton, int vol, int *pris) {
 
 // (essais) RECOMP_EXTRAS_SET="78:cockpit_height=2,96:cockpit_clean=1" : des options changées en vol, sans rien écrire dans les
 // réglages gardés. Les secondes sont celles de RECOMP_KEY_SCRIPT, depuis la première lecture des entrées. En plus des options :
-// « without » (RECOMP_EXTRAS_COCKPIT) et « delay » (RECOMP_EXTRAS_DELAY).
+// « without » (RECOMP_EXTRAS_COCKPIT), « delay » (RECOMP_EXTRAS_DELAY) et « level » (le niveau de détail de l'intérieur détaillé).
 static const char *g_plan;
 static void suivre_plan(uint64_t t) {
     static uint64_t debut;
@@ -860,6 +860,7 @@ static void suivre_plan(uint64_t t) {
         } else {
             int fait = 1;
             if (!strcmp(cle, "without")) g_sans = n;
+            else if (!strcmp(cle, "level")) g_niveau = n;
             else if (!strcmp(cle, "delay")) g_retard_image = (int64_t)borne((float)n, 0, 60) * 1000000;
             else {
                 fait = 0;
