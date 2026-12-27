@@ -109,9 +109,24 @@ static void un_laser(V3 de, V3 vers) {
 }
 static V3 g_vise_ou;
 static SarCpu g_avant_vol;   // les registres vus par l'étape du vaisseau : ses tirs passent aussi par f_original()
+static int g_regard;        // étapes que dure encore une caméra que le jeu force lui-même (request_focus_cam)
+static int g_milieu;        // le vaisseau change d'état au milieu de l'étape, après le passage du réticule
+static uint64_t g_lus;      // les boutons qu'une étape du jeu a vus
+static int g_dessous;       // étapes où la caméra du jeu s'est dessinée sans la nôtre, pendant le retour d'un film
+static int jeu_regarde(int etapes) {   // forcée déjà, il y renonce
+    if (g_etat_o[0xdf] & 1) return 0;
+    g_etat_o[0xdf] = g_etat_o[0xd5] = 1, g_etat_o[0xd8] = 0, g_regard = etapes;
+    return 1;
+}
 static void original_vol_film(SarCpu *c) {
     g_avant_vol = g_avant_original;
+    VOIR(!(g_etat_o[0xdf] & 1) || g_regard, "le vaisseau fait une étape avec la caméra forcée par le film (état %d, pause %d)", EC(g_etat_o + 0x38, int32_t), g_pause);
     if (g_pause) return;
+    if (g_etat_o[0xdf] & 1) {   // ce qu'en fait le jeu
+        EC(g_etat_o + 0x38, int32_t) = 0;
+        if (g_regard > 0) g_regard--;
+        if (!g_regard) g_etat_o[0xdf] = g_etat_o[0xd5] = 0, g_etat_o[0xd8] = 1, EC(g_etat_o + 0x38, int32_t) = 3;
+    }
     original_vol(c);
     g_vols++;
     const V3 p = g_pose[g_ent_vaisseau].p, d = ligne_du_vaisseau();
@@ -207,16 +222,21 @@ static void etape_film_(void) {   // une étape du jeu, dans son ordre : ce qui 
         float *m = &EC(g_entree_o + 0x118 + 4 * i, float);
         *m += 0.2f * (g_stick[i] - *m), EC(g_entree_o + 0x120 + 4 * i, float) = borne(*m * 60, -60, 60);
     }
-    g_physique_prete = 0, EC(g_appli + 0x9f0, uint64_t) = 0;
+    g_physique_prete = 0, EC(g_appli + 0x9f0, uint64_t) = 0, g_lus |= g_vus, g_differe = 1;
     if (vivant((uint64_t)(uintptr_t)&(uint64_t[2]){fiche(g_reticule_o), (uint32_t)EC(fiche(g_reticule_o) + 0x40, int32_t)})) appeler(F_RETICULE, g_reticule_o, 0, NULL);
+    g_differe = 0;
     for (int i = 0; i < g_ntraits; i++)
         if (g_traits[i].vivant) appeler(F_PROJECTILE, g_traits[i].o, 0, original_projectile), g_traits[i].vivant = EC(fiche(g_traits[i].o) + 0x44, int32_t) == -1;
     for (int i = 0; i < g_nbetes; i++) etape_bete(&g_betes[i]);
+    for (int i = 0; i < g_nattend; i++) *(uint8_t *)(uintptr_t)g_attend[i].ou = g_attend[i].oui;   // les late_tick : ce qui a été écrit se voit
+    g_nattend = 0;
+    if (g_milieu) EC(g_etat_o + 0x38, int32_t) = g_milieu, g_milieu = 0;
     if (g_mal > 0 && !g_pause && !(g_etat_o[0xd5] & 1)) EC(g_etat_o + 0xac, float) -= g_mal, g_coups_recus++;
     etape_vaisseau();
     g_vue_avant = g_vue, g_vue.la = 0, g_vues_nous = 0;
     if (!g_pause) appeler(F_CAMERA, g_lentille_o, 0, original_camera);
     else g_vue = g_vue_avant;
+    if (film_tient(g_ns) && g_film.phase == FILM_RETOUR && !g_vues_nous) g_dessous++;
     VOIR(!g_cmd && !g_inconnus, "les effets : mal ordonnés");
     g_cmd = g_inconnus = 0;
     memcpy(g_places[1], g_pose, sizeof g_places[1]);
@@ -318,6 +338,7 @@ static void scene_film(int dedans) {
     if (g_nents) passer(900, kRien);
     g_autre_etape = NULL;
     remettre();
+    g_regard = g_milieu = g_nattend = 0;
     g_nbetes = g_ntraits = g_salves = g_vols = g_evenements = g_coups_recus = g_jumeaux = g_devie = g_flous = g_elans = 0, g_jauges = 1, g_vise_ou = v3(0, 0, 0), g_corps = 1;
     g_ent_lentille = nouvelle_entite(v3(-600, 0, 150));
     g_cam_o = composant(g_ent_vaisseau, type_de(TYPE_CAMERA, "arwing_player_camera", 0, NULL)), g_lentille_o = composant(g_ent_lentille, type_de(0x10ca1, "local_projection_camera", 0, NULL));
@@ -483,17 +504,20 @@ static void essai_dedans(void) {
         VOIR(rec_vise() == fiche(b->o), "verrouillé");
         if (k) abattre(b, 1);
         else g_tire = 1;
-        int dehors = 0, dedans_a_la_fin = 1;
+        int dehors = 0, dedans_a_la_fin = 1, sans_lui = 0;
+        g_dessous = 0;
         Bilan r = {0};
         for (int t = 0; t < 9000; t++) {
             passer(1, k ? kTenu : kTire);
             const int p = phase();
             if (p) r.vu = 1, r.ms++;
             if (p && p < FILM_RETOUR && g_etat_o[0xdf] & 1) dehors++;
-            if (p && g_vue.id == EC(g_lentille_o + 0x3c, int32_t) && g_etat_o[0xdf] & 1) dedans_a_la_fin = 0;
+            if (p && g_vue.id == EC(g_lentille_o + 0x3c, int32_t) && (g_etat_o[0xdf] & 1 || g_vues_nous)) dedans_a_la_fin = 0;   // et c'est la sienne : elle seule dessine bien le cockpit
+            if (p == FILM_RETOUR && !(g_etat_o[0xdf] & 1) && g_vues_nous) sans_lui++;
             if (r.vu && !p) break;
         }
         VOIR(r.vu && r.ms > 1500 && r.ms < 5500 && dehors > 900 && dedans_a_la_fin, "du cockpit : %d ms, dehors %d ms, la vue du jeu revient avec le cockpit %d", r.ms, dehors, dedans_a_la_fin);
+        VOIR(g_dessous >= 3 && sans_lui < 90, "du cockpit : %d étapes de retour par la caméra du jeu, %d ms où le vaisseau n'est plus là et le film encore", g_dessous, sans_lui);
         passer(2500, kTenu);
         RENDU();
         VOIR(EC(g_etat_o + 0x7c, int32_t) == 1, "toujours dans le cockpit");
@@ -532,9 +556,130 @@ static void essai_boutons(void) {
         RENDU();
     }
 }
+// Un appui bref sur la pause est lu par une étape du jeu, si longues qu'elles soient ; le bouton du tir rapide ne fait rien d'autre
+static void essai_brefs(void) {
+    int perdus = 0, faits = 0, vrilles = 0;
+    for (int k = 0; k < 8; k++) {
+        scene_film(0);
+        Bete *b = chasseur(v3(3000, 0, 100), v3(0, 0, 0), k & 1 ? 0 : 60, 100);
+        passer(300, kTenu), au_ralenti();
+        abattre(b, 1);
+        while (!phase()) passer(1, kTenu);
+        passer(13 * k, kTenu);
+        for (int i = 0; i < 9 && phase() && phase() < FILM_RETOUR; i++) {
+            const Mains pause = {.boutons = kTenu.boutons | B(SAR_PAD_PLUS)}, rafale = {.boutons = kTenu.boutons | B(SAR_PAD_ZR)};
+            passer(230, kTenu), g_lus = 0;
+            passer(40 + 10 * (i % 4), pause), passer(200, kTenu);
+            if (phase()) faits++, perdus += !(g_lus & B(SAR_PAD_PLUS));
+            g_lus = 0, passer(70, rafale), vrilles += !!(g_tous & B(SAR_PAD_ZR));
+        }
+        regler(R_FILM, 0), passer(3000, kTenu);
+    }
+    VOIR(faits > 20 && !perdus, "la pause : %d appuis brefs perdus sur %d", perdus, faits);
+    VOIR(!vrilles, "le bouton du tir rapide arrive au jeu : %d fois", vrilles);
+}
+// À la souris, le jeu tire de R et de ZR ; A y est une bombe
+static void essai_souris_film(void) {
+    static const uint64_t quoi[] = {B(SAR_PAD_R), B(SAR_PAD_ZR), B(SAR_PAD_A), B(SAR_PAD_B)};
+    for (int k = 0; k < 4; k++) {
+        scene_film(0);
+        Bete *b = chasseur(v3(3000, 0, 100), v3(0, 0, 0), 60, 100);
+        g_souris = 1, atomic_store(&g_souris_bouge, 1);
+        passer(300, kRien), passer(60, (Mains){.boutons = B(SAR_PAD_STICK_R)}), passer(400, kRien);
+        abattre(b, 1);
+        while (!phase()) passer(1, kRien);
+        passer(900, kRien), passer(100, (Mains){.boutons = quoi[k]});
+        VOIR((phase() == FILM_RETOUR) == (k > 1), "à la souris, bouton %d : phase %d", k, phase());
+        for (int t = 0; t < 6000 && phase(); t++) passer(1, (Mains){.boutons = quoi[k]});
+        passer(100, (Mains){.boutons = quoi[k]});
+        VOIR(!!(g_vus & quoi[k]) == (k < 2), "tenu jusqu'au retour, bouton %d : le jeu le voit %d", k, !!(g_vus & quoi[k]));
+        g_souris = 0, atomic_store(&g_souris_bouge, 0);
+        passer(3000, kTenu);
+        RENDU();
+    }
+}
+// Un ennemi lancé passe à côté du vaisseau, qui attend : la caméra ne fait pas le tour avec lui
+static void essai_croise(void) {
+    float pire = 0;
+    for (int k = 0; k < 14; k++) {
+        scene_film(0);
+        regler(R_FILM_LONG, k % 3), regler(R_FILM_STYLE, 1 + k % 2);
+        const int loin = k >= 8;   // et une fois touché par le tir que l'on suit
+        const float vite = -1200 - 600 * (float)(k % 3);
+        Bete *b = chasseur(v3(loin ? 3600 + 500 * (float)(k - 8) : 900 + (1200 - vite) * 0.57f, 60 + 60 * (float)(k % 4), 40), v3(vite, 0, 0), 110, loin ? 10 : 100);
+        passer(300, kTenu), au_ralenti();
+        if (loin) g_tire = 1;
+        else abattre(b, 1);
+        const Bilan r = filer(NULL, 9000, loin ? kTire : kTenu);
+        VOIR(r.vu && r.phases[FILM_IMPACT] > 300, "un film : %d ms", r.phases[FILM_IMPACT]);
+        VOIR(r.coupes <= 2 && r.tour_max < 0.45f, "ennemi lancé %d (genre %d) : la caméra tourne de %.2f degrés par ms, %d coupes", k, r.prise.genre, r.tour_max, r.coupes);
+        pire = fmaxf(pire, r.tour_max);
+    }
+    if (getenv("ESSAI_BILAN")) printf("croisé : au pire %.2f degrés par ms\n", pire);
+}
+// Il tombe au sol et y éclate : on le voit, d'où que la caméra soit partie
+static void essai_au_sol(void) {
+    int bas = 0, manques = 0;
+    for (int k = 0; k < 40; k++) {
+        scene_film(0);
+        regler(R_FILM_STYLE, 2);
+        const int tir = k >= 24;
+        Bete *b = chasseur(v3(2600 + 10 * (float)k, k & 1 ? 200 : -200, 0), v3(200, 0, 0), 48, tir ? 10 : 100);
+        g_murs[g_nmurs].a = v3(-9000, -9000, -400), g_murs[g_nmurs++].b = v3(30000, 9000, -140);
+        passer(300, kTenu), au_ralenti();
+        if (tir) g_tire = 1;
+        else abattre(b, 1);
+        for (int t = 0; t < 4000 && !phase(); t++) passer(1, kTenu);
+        const int dessous = film().prise.phi < 0;
+        float vu = -1;
+        for (int t = 0; t < 9000 && phase() && phase() < FILM_RETOUR; t++) vu = film().parti, passer(1, tir ? kTire : kTenu);
+        bas += dessous, manques += vu < 0.8f;
+        VOIR(vu > 0.8f, "au sol %d, d'en %s : l'explosion se voit %.2f s", k, dessous ? "bas" : "haut", vu);
+    }
+    VOIR(bas >= 4, "il y a des prises d'en bas : %d", bas);
+}
+// Une coque dont le seul maillage est immense : la caméra serait dedans. Un maillage ordinaire est mesuré du premier coup
+static void essai_maillages(void) {
+    for (int k = 0; k < 3; k++) {
+        scene_film(0);
+        uint8_t *o = motif(v3(2600, 0, 100), k == 1 ? 41 : 1, 1), *m = composant(g_nents - 1, type_de(0x91fbbf2a, "enemy_physics_arbitrary_mesh", 0, NULL));
+        m[0x64] = 1;
+        const V3 milieu = v3(2600, 0, 100), demi = k == 1 ? v3(814, 169, 181) : v3(150, 120, 60);
+        table_physique(&m, &milieu, &demi, 1, 50);
+        Bete *b = &g_betes[g_nbetes++];
+        *b = (Bete){.o = o, .ent = entite_n(EC(fiche(o) + 8, uint64_t)), .rayon = 150, .tombe = 40, .reste = -1};
+        EC(o + 0x348, int32_t) = k == 2 ? 10 : 100;
+        passer(300, kTenu), au_ralenti();
+        if (k == 2) g_tire = 1;
+        else abattre(b, 1);
+        for (int t = 0; t < 2500 && !phase(); t++) passer(1, k == 2 ? kTire : kTenu);
+        VOIR(!!phase() == (k != 1) && (k == 1 || fabsf(film().prise.rayon - 165) < 2), "maillage %d : film %d, rayon %.0f", k, phase(), film().prise.rayon);
+        g_tire = 0, passer(6000, kTenu);
+        g_physique = 0;
+    }
+}
+// Du cockpit, avec ses écrans : les panneaux du jeu qu'ils remplacent restent cachés d'un bout à l'autre
+static void essai_ecrans(void) {
+    static const struct { int quel; const char *nom; } pan[] = {{0, "HUD_Top_Left_Panel"}, {6, "HUD_Bottom_Left_Panel"}, {8, "HUD_Bottom_Right_Panel"}};
+    scene_film(1);
+    for (int k = 0; k < 3; k++) {
+        uint8_t *p = composant(nouvelle_entite(v3(0, 0, 0)), type_de(0x1efc502d, "hud_panel_controller", 0, NULL));
+        EC(p + 0x5c, int32_t) = pan[k].quel, strcpy((char *)p + 0x60, pan[k].nom);
+    }
+    regler(R_COCKPIT, 1), memset(g_panneau, -1, sizeof g_panneau);
+    Bete *b = chasseur(v3(3000, -300, 100), v3(400, 0, 0), 0, 100);
+    passer(300, kTenu), au_ralenti();
+    VOIR(!g_panneau[6] && !g_panneau[8], "cachés : %d %d", g_panneau[6], g_panneau[8]);
+    abattre(b, 1);
+    int vus = 0, film_ = 0;
+    for (int t = 0; t < 7000; t++) passer(1, kTenu), film_ += !!phase(), vus += g_panneau[6] || g_panneau[8];
+    VOIR(film_ > 1000 && !vus, "un film de %d ms : montrés %d ms", film_, vus);
+    regler(R_COCKPIT, 0), passer(300, kTenu);
+    VOIR(g_panneau[6] == 1 && g_panneau[8] == 1, "et reviennent sans les écrans");
+}
 // Il est interrompu : tout revient, et tout de suite
 static void essai_interrompu(void) {
-    enum { PAUSE, SCENE, MORT, AUTRE, CHARGEMENT, CAMERA, ETEINT, RIEN_DESSINE, A_DEUX, PERDU, CAS };
+    enum { PAUSE, SCENE, MORT, AUTRE, CHARGEMENT, CAMERA, ETEINT, RIEN_DESSINE, A_DEUX, PERDU, REGARD, AU_MILIEU, CAS };
     for (int cas = 0; cas < CAS; cas++)
         for (int quand = 0; quand < 3; quand++) {
             scene_film(quand == 1);
@@ -547,6 +692,7 @@ static void essai_interrompu(void) {
             passer(150, kTire);
             VOIR(phase(), "cas %d, %d : il passe encore", cas, quand);
             const int vols = g_vols;
+            int refuse = 0;
             uint8_t *ancien = g_etat_o;
             (void)b;
             switch (cas) {
@@ -558,28 +704,33 @@ static void essai_interrompu(void) {
                 EC(g_etat_o + 0x38, int32_t) = 3, EC(g_etat_o + 0xac, float) = 3000, g_etat_o[0xd8] = 1, refer(g_vaisseau_o + 0xa0, g_etat_o);
                 break;
             case CHARGEMENT: EC(fiche(g_reticule_o) + 0x44, int32_t) = 0; break;
-            case CAMERA: g_cam_o[0xec] = 1, g_etat_o[0xdf] = 1; break;
+            case CAMERA: g_cam_o[0xec] = 1, g_etat_o[0xd5] = 1, g_etat_o[0xd8] = 0; break;   // request_directed_cam
             case ETEINT: regler(R_FILM, 0), regler(R_RALENTI, 0); break;
             case RIEN_DESSINE: g_lentille_o[0x60] = 0; break;
             case A_DEUX: atomic_store(&g_autre_ms, g_ns / 1000000u); break;   // le réticule d'un autre est passé
             case PERDU: g_vaisseau_o[0xb0] = 0; break;   // le vaisseau ne se trouve plus, un moment
+            case REGARD: refuse = !jeu_regarde(60); break;
+            case AU_MILIEU: g_milieu = 7; break;   // une cinématique, juste avant l'étape du vaisseau
             }
             passer(cas == CHARGEMENT || cas == RIEN_DESSINE ? 1100 : 400, kTire);
-            if (cas != ETEINT) VOIR(!phase() && !film_tient(g_ns), "cas %d, %d : arrêté (%d)", cas, quand, phase());
+            if (cas == AU_MILIEU) VOIR(EC(g_etat_o + 0x38, int32_t) == 7, "cas %d, %d : la cinématique continue : %d", cas, quand, EC(g_etat_o + 0x38, int32_t));
+            if (cas == REGARD) VOIR(refuse == (quand == 1), "une caméra forcée du jeu, %d : refusée %d", quand, refuse);
+            if (cas != ETEINT && !refuse) VOIR(!phase() && !film_tient(g_ns), "cas %d, %d : arrêté (%d)", cas, quand, phase());
             if (cas == AUTRE || cas == CHARGEMENT || cas == RIEN_DESSINE) VOIR(g_vols > vols + 3, "cas %d, %d : le vaisseau vole", cas, quand);
-            if (cas == CAMERA) VOIR(!g_jauges && !(g_etat_o[0xd8] & 1) && g_etat_o[0xdf] & 1, "pendant la scène du jeu, rien n'est rendu : jauges %d, réticule %d, caméra %d", g_jauges, g_etat_o[0xd8], g_etat_o[0xdf]);
+            if (cas == CAMERA) VOIR(!g_jauges && !(g_etat_o[0xd8] & 1) && !(g_etat_o[0xdf] & 1) && g_etat_o[0xd5] & 1, "pendant la scène du jeu, rien n'est rendu, sauf la vue du dehors : jauges %d, réticule %d, caméra %d, intouchable %d", g_jauges, g_etat_o[0xd8], g_etat_o[0xdf], g_etat_o[0xd5]);
+            if (cas == REGARD && !refuse) VOIR(!g_jauges && !(g_etat_o[0xd8] & 1) && g_etat_o[0xdf] & 1 && g_regard, "le jeu montre ce qu'il veut : jauges %d, réticule %d, caméra %d", g_jauges, g_etat_o[0xd8], g_etat_o[0xdf]);
             if (cas == PAUSE || cas == SCENE || cas == MORT || cas == CHARGEMENT || cas == A_DEUX) VOIR(vitesse() == 1, "cas %d, %d : à la vitesse normale : %.2f", cas, quand, vitesse());
             // puis le jeu continue
             g_pause = 0, g_tire = 0, g_vaisseau_o[0xb0] = 0x12;
             if (cas == A_DEUX) atomic_store(&g_autre_ms, 0);
-            if (cas == SCENE || cas == MORT) EC(g_etat_o + 0x38, int32_t) = 3, EC(g_etat_o + 0xac, float) = 3000;
+            if (cas == SCENE || cas == MORT || cas == AU_MILIEU) EC(g_etat_o + 0x38, int32_t) = 3, EC(g_etat_o + 0xac, float) = 3000;
             if (cas == CHARGEMENT) g_reticule_o = composant(g_ent_loin, type_de(1, "script", 0, NULL)), refer(g_reticule_o + 0x50, g_vaisseau_o), EC(g_reticule_o + 0x30, uint64_t) = adr(calloc(1, 0x100)),
                                   refer_entite((uint8_t *)(uintptr_t)EC(g_reticule_o + 0x30, uint64_t) + 0x30, g_ent_pres), refer_entite((uint8_t *)(uintptr_t)EC(g_reticule_o + 0x30, uint64_t) + 0x48, g_ent_loin);
-            if (cas == CAMERA) passer(500, kTenu), g_cam_o[0xec] = 0, g_etat_o[0xdf] = 0;
+            if (cas == CAMERA) passer(500, kTenu), g_cam_o[0xec] = 0, g_etat_o[0xd5] = 0, g_etat_o[0xd8] = 1;
             if (cas == RIEN_DESSINE) g_lentille_o[0x60] = 1;
             const int apres = g_vols;
             passer(6500, kTenu);
-            VOIR(g_vols > apres + 100, "cas %d, %d : il vole : %d étapes", cas, quand, g_vols - apres);
+            VOIR(g_vols > apres + (refuse ? 60 : 100), "cas %d, %d : il vole : %d étapes", cas, quand, g_vols - apres);
             const int rates = g_rates;
             RENDU();
             if (g_rates > rates) printf("   cas %d, %d\n", cas, quand);
@@ -754,10 +905,12 @@ static void essai_bruit_film(int mondes) {
             if (rand() % 90 == 0) m.lx = m.ly = 0;
             if (rand() % 40 == 0) g_devie = rand() % 400 - 200;
             if (rand() % 20 == 0) g_devie = 0;
-            if (scene_ > 0 && --scene_ == 0) { g_pause = 0, EC(g_etat_o + 0x38, int32_t) = 3, g_cam_o[0xec] = 0, g_lentille_o[0x60] = 1, g_autrui = 0; if (g_cam_o[0xed]) g_etat_o[0xdf] = 0, g_cam_o[0xed] = 0; }
+            if (scene_ > 0 && --scene_ == 0) { g_pause = g_milieu = 0, EC(g_etat_o + 0x38, int32_t) = 3, g_cam_o[0xec] = 0, g_lentille_o[0x60] = 1, g_autrui = 0; }
             else if (!scene_ && rand() % 250 == 0) {
                 scene_ = 1 + rand() % 80;
-                switch (rand() % 5) {
+                switch (rand() % 7) {
+                case 5: jeu_regarde(1 + rand() % 90); break;
+                case 6: g_milieu = rand() & 1 ? 7 : 4; break;
                 case 0: g_pause = 1; break;
                 case 1: EC(g_etat_o + 0x38, int32_t) = 4 + rand() % 3; break;
                 case 2: g_cam_o[0xec] = 1; break;
@@ -776,7 +929,7 @@ static void essai_bruit_film(int mondes) {
                 if (EC(g_etat_o + 0xac, float) != bouclier) blesse++;
             }
             films += p && !avant, duree = p ? duree + 10 : 0, longs += duree > 9500;
-            depuis = p || scene_ || g_pause || EC(g_etat_o + 0x38, int32_t) != 3 || g_facteur < 100 ? 0 : depuis + 10, avant = p;
+            depuis = p || scene_ || g_pause || g_regard || EC(g_etat_o + 0x38, int32_t) != 3 || g_facteur < 100 ? 0 : depuis + 10, avant = p;
             if (depuis == 7000) VOIR(!film_a_rendre() && !(g_etat_o[0xd5] & 1) && !(g_etat_o[0xdf] & 1) && g_jauges && g_etat_o[0xd8] & 1, "monde %d, %d ms : pas rendu : %d %d %d %d", monde, t, g_etat_o[0xd5], g_etat_o[0xdf], g_jauges, g_etat_o[0xd8]);
             VOIR(vitesse() >= 0.0999f && vitesse() <= 1, "vitesse %f", vitesse());
         }
@@ -808,14 +961,16 @@ int main(int n, char **v) {
     const char *message = NULL;
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vise_sure && g_ralenti_sur && !g_film_sur, "sans les noms du jeu : %d", g_film_sur);
     strcpy((char *)g_mem + NOM_JAUGES, "hud_root_controller.vscript"), strcpy((char *)g_mem + CACHER_JAUGES, "handle_signal_hide_full_hud"), strcpy((char *)g_mem + NOM_FLOU, "arwing_custom_radial_blur.vscript");
+    strcpy((char *)g_mem + kPanneaux[0], "HUD_Top_Left_Panel"), strcpy((char *)g_mem + kPanneaux[6], "HUD_Bottom_Left_Panel");
+    strcpy((char *)g_mem + kPanneaux[8], "HUD_Bottom_Right_Panel"), strcpy((char *)g_mem + MONTRER, "show_panel");
 
     g_nrempl = g_nimage = 0;
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_film_sur && g_film_tir_sur && g_film_flou_sur, "chargé : %d %d %d", g_film_sur, g_film_tir_sur, g_film_flou_sur);
     const int partie = n > 2 ? atoi(v[2]) : 0;   // 0 : tout ; de 1 à 4 : un quart, pour les lancer ensemble
     srand(20 + (unsigned)partie);
-    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_details(), essai_survit();
-    if (!partie || partie == 2) essai_boutons(), essai_interrompu(), essai_murs(), essai_bruit_film(20);
-    if (!partie || partie == 3) essai_choix(), essai_bruit_film(20);
+    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_ecrans(), essai_details(), essai_survit(), essai_maillages();
+    if (!partie || partie == 2) essai_boutons(), essai_brefs(), essai_souris_film(), essai_interrompu(), essai_murs(), essai_bruit_film(20);
+    if (!partie || partie == 3) essai_choix(), essai_croise(), essai_au_sol(), essai_bruit_film(20);
     if (!partie || partie == 4) essai_bruit_film(40);
     printf("film : %d vérifications, %d ratées\n", g_faits, g_rates);
     return g_rates != 0;

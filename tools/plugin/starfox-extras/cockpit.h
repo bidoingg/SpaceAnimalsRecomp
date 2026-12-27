@@ -327,7 +327,7 @@ static void cockpit_etape(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, uint
     // Les panneaux du jeu reviennent dès que l'on voit du dehors ; sauf quand il cache lui-même ses jauges, par la même fonction :
     // une caméra forcée vers un boss, une cinématique, ou ce qui les cache toutes. Il les remontre ensuite, ou nous.
     if (ecrans) caches = 1 << 6 | 1 << 8 | (reglage(R_EPURE) ? 1 << 0 : 0);
-    else if (caches) {
+    else if (caches && !film_tient(ns)) {   // (un film les a cachées toutes, et va rendre cette vue)
         const uint64_t lui = bonne(fiche) ? objet_de(fiche, lire_i(fiche + 0x40)) : 0, v = lui ? objet_lie(c, vm, moi, 0x50, NULL) : 0;
         const int option = cockpit_voulu() && reglage(R_COCKPIT) && !a_plusieurs(ns / 1000000u);
         if (!option || (lui && !(lire_o(lui + 0xdf) & 1 || lire_i(lui + 0x38) == 7 || (v && lire_o(v + 0x218) & 1)))) caches = 0;

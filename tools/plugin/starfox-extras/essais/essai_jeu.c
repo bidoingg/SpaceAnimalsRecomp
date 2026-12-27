@@ -206,6 +206,8 @@ static const struct { uint32_t cle, ou; uint8_t type, n; } kEcrits[] = {   // le
     {0x231056, 0x348, 1, 4}, {0x202409, 0x5c, 1, 4}, {0x22f44f, 0x32c, 1, 4}, {0x24c0b8, 0x4f8, 1, 4}, {0x24c4b9, 0x4fc, 1, 4}, {0x8458a2, 0x490, 4, 4},   // casse
     {0x2400801, 0x40, 0x12, 24}, {0x800000, 0x38, 4, 4}, {0xc02003, 0x200, 6, 12},
     {0x609d2b, 0xd5, 3, 1}, {0x60a02e, 0xd8, 3, 1}, {0x60a735, 0xdf, 3, 1}};   // film
+static struct { uint64_t ou; uint8_t oui; } g_attend[64];   // les booléens écrits par un script pour un autre : comme dans le jeu, vus à la phase suivante
+static int g_differe, g_nattend;
 static int (*g_autre_appel)(SarCpu *, uint64_t);   // les fonctions que seul un autre programme d'essai connaît
 static uint32_t champ_ecrit(uint64_t cle) {
     for (size_t i = 0; i < sizeof kEcrits / sizeof *kEcrits; i++)
@@ -290,7 +292,9 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         VOIR(o && e != UINT32_MAX && a0 == adr(g_vm), "écriture de %llx", (unsigned long long)c->x[3]);
         if (o && e != UINT32_MAX) {
             VOIR(EC(c->x[4] + 16, uint8_t) == kEcrits[e].type, "type %d écrit dans %x", EC(c->x[4] + 16, uint8_t), kEcrits[e].cle);
-            memcpy((void *)(uintptr_t)(o + kEcrits[e].ou), (void *)(uintptr_t)c->x[4], kEcrits[e].n);
+            if (g_differe && kEcrits[e].type == 3 && g_nattend < 64) {
+                g_attend[g_nattend].ou = o + kEcrits[e].ou, g_attend[g_nattend++].oui = EC(c->x[4], uint8_t);
+            } else memcpy((void *)(uintptr_t)(o + kEcrits[e].ou), (void *)(uintptr_t)c->x[4], kEcrits[e].n);
         }
     } else if (f == kFonctions[F_EVENEMENT].adresse && EC(a1, uint64_t) != g_main + CACHER_JAUGES) {
         const uint64_t v = vivant(a1 + 24), l = EC(a1 + 48, uint64_t);

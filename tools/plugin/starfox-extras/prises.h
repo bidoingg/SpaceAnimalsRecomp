@@ -16,6 +16,8 @@ enum { PRISE_SUIVRE, PRISE_CIBLE, PRISE_EPAVE };
 typedef struct {
     int genre;
     V3 depart;       // d'où part le tir
+    V3 ecart;        // de là à l'ennemi, quand la prise est choisie ; si elle suit le tir, à l'impact. Ne change plus : lancé, un ennemi abattu
+                     // passe à côté du vaisseau qui attend, et la caméra ferait le tour avec lui
     float rayon;     // la taille de l'ennemi, de son milieu à son bord
     float cote;      // -1 : la caméra est à gauche, 1 : à droite
     float theta;     // de combien elle est tournée autour de l'ennemi, en degrés : 0, du côté du vaisseau ; 180, derrière lui
@@ -50,12 +52,12 @@ static Cadre prise_cadre(const Prise *p, const Moment *m) {
     const float recul = recul_prise(p->rayon), ti = m->impact > 0 ? m->impact : 0;
     const float serre = 1 - 0.24f * (1 - expf(-ti / 0.8f)), coup = 3 * (1 - expf(-ti / 0.25f));   // elle s'approche ; le champ se resserre d'un coup
     if (p->genre == PRISE_SUIVRE) {
-        const V3 e = moins(m->ancre, p->depart), a = unitaire(e), droite = a_droite(a), haut = vectoriel(droite, a);
+        const V3 e = m->impact < 0 ? moins(m->ancre, p->depart) : p->ecart, a = unitaire(e), droite = a_droite(a), haut = vectoriel(droite, a);
         // Derrière le tir, de loin d'abord (le vaisseau est dans l'image), et arrêtée en douceur avant l'ennemi
         const float x = m->parcouru - melanger(540, 260, marche(0, 1500, m->parcouru)), fin = norme(e) - recul, mou = 230;
         const float u = (fin - x) / mou, s = fin - mou * (u > 40 ? u : log1pf(expf(u)));
         const float k = marche(-300, 900, s), lat = melanger(30, 0.20f * recul, k), dessus = melanger(98, 0.13f * recul, k);
-        const V3 o = moins(plus(plus(plus(p->depart, fois(a, s)), fois(droite, p->cote * lat)), fois(haut, dessus)), m->ancre);
+        const V3 o = plus(plus(fois(a, s - norme(e)), fois(droite, p->cote * lat)), fois(haut, dessus));   // vu de l'ancre
         c.p = plus(m->ancre, fois(tourner_z(o, p->cote * tour_doux(ti, 19, 0.6f)), serre));
         // Elle regarde l'ennemi, et un peu le tir tant qu'il est loin de lui
         const float part = 0.45f * (1 - marche(0.25f, 0.9f, m->parcouru / fmaxf(norme(e) - LASER_BOITE, 1)));
@@ -66,11 +68,12 @@ static Cadre prise_cadre(const Prise *p, const Moment *m) {
         c.champ = melanger(50, 34, marche(0, 1, s / fmaxf(fin, 1))) - coup;
         return c;
     }
-    const V3 vers_lui = moins(p->depart, m->ancre), h = norme(v3(vers_lui.x, vers_lui.y, 0)) > 1 ? unitaire(v3(vers_lui.x, vers_lui.y, 0)) : v3(-1, 0, 0);
+    const V3 vers_lui = fois(p->ecart, -1), h = norme(v3(vers_lui.x, vers_lui.y, 0)) > 1 ? unitaire(v3(vers_lui.x, vers_lui.y, 0)) : v3(-1, 0, 0);
     const int cible = p->genre == PRISE_CIBLE;
+    const float phi = p->phi < 0 ? melanger(p->phi, 8, marche(0, 0.8f, ti)) : p->phi;   // d'en bas, elle remonte dès qu'il est touché : il tombe, et le sol est peut-être là
     const float tourne = tour_doux(m->t, cible ? 7 : 12, 0.5f) + tour_doux(ti, cible ? 12 : 8, 0.6f), loin = recul * (cible ? melanger(1.12f, 0.98f, marche(0, 1.2f, m->t)) : 1) * serre;
     const V3 o = tourner_z(h, p->cote * (p->theta - tourne));
-    c.p = plus(m->ancre, fois(v3(o.x * cosf(p->phi / DEG), o.y * cosf(p->phi / DEG), sinf(p->phi / DEG)), loin));
+    c.p = plus(m->ancre, fois(v3(o.x * cosf(phi / DEG), o.y * cosf(phi / DEG), sinf(phi / DEG)), loin));
     // Avant l'impact, un peu vers le vaisseau : les tirs ont la place d'arriver
     c.vise = plus(m->cible, fois(unitaire(vers_lui), cible ? 0.9f * p->rayon * expf(-ti / 0.3f) : 0));
     c.roulis = p->cote * 5 * expf(-m->t / 0.9f);

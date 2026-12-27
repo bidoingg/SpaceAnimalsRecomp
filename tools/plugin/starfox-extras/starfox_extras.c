@@ -943,7 +943,7 @@ static void filtre(SarPad *p, void *user) {
     const uint64_t bas = p->buttons & 0xFFFF, neufs = bas & ~bas_avant;   // neufs : ceux qui viennent d'être appuyés
     for (int b = 0; b < 16; b++) {
         if (neufs & B(b)) jusqu[b] = t + (uint64_t)(22 / f);
-        else if (!(bas & B(b)) && vol && f < 0.95 && t < jusqu[b]) p->buttons |= B(b);
+        else if (!(bas & B(b)) && (vol || (film && b == SAR_PAD_PLUS)) && f < 0.95 && t < jusqu[b]) p->buttons |= B(b);   // (d'un film, seule la pause est au jeu)
     }
     bas_avant = bas;
 
@@ -981,7 +981,8 @@ static void filtre(SarPad *p, void *user) {
     if (br == bouton || br == bv) br = 0;
     const int clic = (bas & (bv | br) & B(SAR_PAD_STICK_R)) != 0;
     prendre_bouton(p, bv, vol || film, &pris_v), prendre_bouton(p, br, vol || film, &pris_r);
-    film_boutons(p, film, bas, neufs, bouton | B(SAR_PAD_A), bv | br);
+    film_boutons(p, film, bas, neufs, souris ? B(SAR_PAD_R) | B(SAR_PAD_ZR) : bouton | B(SAR_PAD_A), bv | br);   // à la souris, le jeu tire de ceux-là, et A est une bombe
+    if (film) p->buttons &= ~bouton;   // le tir rapide attend aussi : son bouton ne fait pas non plus ce qu'il fait dans le jeu (ZR : une vrille)
     // Un appui compte à l'instant où il commence, en vol. Tenu, le bouton le reste pendant une pause ou un à-coup du jeu : la
     // cible attend.
     if (mode != 2 || !bv) atomic_store(&g_verrou_mis, 0);   // (sans bouton, rien ne l'ôterait)
