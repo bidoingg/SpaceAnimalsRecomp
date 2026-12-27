@@ -1132,6 +1132,9 @@ The game (Wwise) writes its final mix into a single `nn::audio::OpenOutputStream
   clock therefore paces the consumption of the game's streams**, with no drift between two clocks. The stream's
   event is signaled as soon as there is room.
 - With no device, or if it disappears, the previous virtual clock takes over (the game never waits).
+- When Windows changes its default output device (headphones plugged in, a streaming host that takes the sound and gives
+  it back), the output reopens on the new one (`IMMNotificationClient`). The channel count stays the one of the start:
+  the game mixes for it, and Windows converts.
   The output is reopened every second.
 
 **Measurements over 70 s** (title screen then cutscene; card: 48 kHz, 8 channels):
