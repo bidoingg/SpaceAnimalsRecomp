@@ -104,4 +104,35 @@ static void son_abattu(float *s, int style) {
     }
     son_fin(s, SON_ABATTU_N, 0.68f);
 }
+
+// La visée et le ralenti : ronds et plus discrets que les coups, qui les couvrent sans qu'on les perde.
+enum { SON_VERROU, SON_SUIVANTE, SON_RALENTIR, SON_REPRENDRE, SONS_VISEE };
+static const int kSonsVisee[SONS_VISEE] = {SONS_HZ * 130 / 1000, SONS_HZ * 60 / 1000, SONS_HZ * 520 / 1000, SONS_HZ * 300 / 1000};
+static void son_visee(float *s, int quel) {
+    const int n = kSonsVisee[quel];
+    float p1 = 0, p2 = 0;
+    uint32_t g = 0x77A1D3u;
+    Filtre souffle = passe_bas(quel == SON_RALENTIR ? 520 : 760, 0.8f), sortie = passe_bas(2600, 0.7f);
+    for (int i = 0; i < n; i++) {
+        const float t = (float)i / SONS_HZ, k = (float)i / (float)n;
+        float x = 0;
+        if (quel == SON_VERROU) {   // deux notes qui montent (une quarte), la seconde tenue
+            const float t2 = t - 0.045f;
+            p1 += 494.0f / SONS_HZ, p2 += 659.3f / SONS_HZ;
+            x = doux(p1) * enveloppe(t, 0.004f, 42) * 0.8f + doux(p2) * enveloppe(t2, 0.004f, 30);
+        } else if (quel == SON_SUIVANTE) {   // une seule, brève
+            p1 += 587.3f / SONS_HZ;
+            x = doux(p1) * enveloppe(t, 0.003f, 60);
+        } else {   // une note qui glisse, vers le bas pour ralentir, vers le haut pour reprendre, dans un souffle
+            const int bas = quel == SON_RALENTIR;
+            const float f = bas ? 70.0f + 260.0f * expf(-t * 7.0f) : 95.0f + 230.0f * k * k;
+            p1 += f / SONS_HZ, p2 += f * 1.5f / SONS_HZ;
+            const float e = bas ? enveloppe(t, 0.02f, 5.5f) : sinf(3.1415927f * k);
+            x = sature(sinf(6.2831853f * p1) * e, 2.0f) * 0.8f + doux(p2) * e * 0.22f + filtrer(&souffle, hasard(&g)) * e * 1.1f;
+        }
+        s[i] = filtrer(&sortie, sature(x, 1.2f));
+    }
+    static const float crete[SONS_VISEE] = {0.34f, 0.26f, 0.60f, 0.42f};
+    son_fin(s, n, crete[quel]);
+}
 #endif
