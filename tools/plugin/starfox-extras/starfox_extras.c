@@ -12,10 +12,10 @@
 //
 //   gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -I recomp/runtime
 //       -o starfox-extras.dll tools/plugin/starfox-extras/starfox_extras.c      (Linux : -fPIC, -lm, libstarfox-extras.so)
-// à placer dans mods/starfox-extras/plugin/, avec mod.json dans mods/starfox-extras/ (voir README.md).
+// à placer dans mods/starfox-extras/plugin/, avec mod.json et hooks.txt dans mods/starfox-extras/ (voir README.md).
 //
-// Tout ce qui touche au jeu passe par des gestionnaires de ses scripts, appelés par pointeur : aucun hooks.txt, donc
-// aucune reconstruction. Les adresses sont celles du build a7730d0f (mise à jour 1.2.0 du jeu, « 2.0.0 » pour l'API) ;
+// Tout ce qui touche au jeu passe par des gestionnaires de ses scripts, appelés par pointeur : aucune reconstruction, sauf pour
+// les effets au ralenti (sur_effets, hooks.txt), qui s'en passent sinon. Les adresses sont celles du build a7730d0f (mise à jour 1.2.0 du jeu, « 2.0.0 » pour l'API) ;
 // le début de chaque fonction est comparé avant tout remplacement, et un écart retire la seule option concernée.
 //
 // RECOMP_EXTRAS_LOG=1 : réticule, coups au but, ennemis abattus, cibles, tirs et ralenti dans le journal (essais).

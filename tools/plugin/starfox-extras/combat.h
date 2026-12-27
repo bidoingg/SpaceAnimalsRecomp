@@ -681,7 +681,7 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
         api->log("slow motion %s: %.2f, reserve %.2f", fait > 0 ? "starts" : fait < 0 ? "ends" : "refused or on", r.f, r.reserve);
 }
 // Les effets (explosions, traînées) avancent du temps réel : on leur donne celui du jeu. Appelée par des appels directs : il
-// faut la ligne « main 0xb9b8bc0 » dans un hooks.txt et une reconstruction ; sans elle, ils gardent leur vitesse.
+// faut la ligne de hooks.txt et une reconstruction ; sans elle, ils gardent leur vitesse.
 static void sur_effets(SarCpu *c) {
     const uint64_t app = atomic_load(&g_app);
     if (app && lire_f(app + 0x148c) < 0.999f) {

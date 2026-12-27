@@ -50,8 +50,10 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -I recomp
 gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I recomp/runtime -o libstarfox-extras.so tools/plugin/starfox-extras/starfox_extras.c -lm
 ```
 
-Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
-MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
+Put `mod.json` and `hooks.txt` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on
+in the MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). Because of `hooks.txt` the start screen rebuilds a small
+part of the game, once: explosions, trails and flames then slow down with the rest in slow motion. Leave that file out and no
+rebuild is needed; everything else works the same.
 
 `essais/` has six test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
 vehicle), `essai_jeu.c`, which runs the whole mod against a stand-in for the engine, `essai_cockpit.c`, which does the same for
@@ -60,7 +62,8 @@ of each say how to build it.
 
 ## How it works
 
-The game's scripts are called through pointers, so `override_address` sees them without a `hooks.txt`:
+The game's scripts are called through pointers, so `override_address` sees them without a `hooks.txt` (the one line in it is for
+the explosions in slow motion, below):
 
 - `shot_hit` of `global_mission_state`: the game counts a shot of the player's that hit. The mod runs the original, and
   shows the marker when the count went up.
@@ -150,8 +153,8 @@ The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h`
 - the ship never turns by itself in this view.
 
 Slow motion is the engine's own `sim.speed_factor`. The game still moves in steps of 1/60 s, with fewer of them, and the
-picture is interpolated between them. The sound keeps its speed. Explosions and sparks do too, unless the game is built with
-`main 0xb9b8bc0` in `hooks.txt`. The speed goes back to 1 as soon as no ship is flying, and when no script has run for 0.6 s
+picture is interpolated between them. The sound keeps its speed. Explosions and sparks get their time from the engine, not from
+the scripts: the mod gives them that of the game, if the game was built with `hooks.txt`. The speed goes back to 1 as soon as no ship is flying, and when no script has run for 0.6 s
 (a loading screen, for instance).
 
 The button icons: the game only comes with those of the Switch. The mod draws the others itself when it starts (`icones.h`;
