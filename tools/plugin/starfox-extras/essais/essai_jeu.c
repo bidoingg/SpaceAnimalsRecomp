@@ -215,7 +215,7 @@ static inline void valider(void) {
     g_copie.cam = 0;
 }
 // Les fonctions des scripts : leur premier argument est l'adresse d'un mot qui contient la machine
-static int g_panneau[9];                 // ce que le greffon a demandé en dernier : -1 rien, 0 caché, 1 montré
+static int g_panneau[10];                // ce que le greffon a demandé en dernier : -1 rien, 0 caché, 1 montré (9 : le deuxième du même nom que le 8)
 static int g_demandes;                   // combien de fois
 static struct { uint64_t modele; int n, effaces; char dits[24][64]; float valeurs[24][2]; } g_lumieres[4];   // par modèle, depuis le dernier effacement
 static int g_nlumieres, g_original_vu;   // l'original est passé (depuis que l'on a remis à 0)
@@ -276,6 +276,7 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
             int est = 0;
             for (int i = 0; i < EC(t + 0x130, int32_t); i++) est |= EC(l + 4 * (uint64_t)i, uint32_t) == veut;
             if (EC(fi + 0x44, int32_t) != -1 || !est) continue;
+            if (EC(a0 + 0x20, uint64_t) && strcmp((char *)(uintptr_t)EC(a0 + 0x20, uint64_t), (char *)o + 0x60)) continue;   // ceux de ce nom
             if ((int)rend < EC(a0 + 0x68, int32_t)) EC(EC(a0 + 0x60, uint64_t) + 8 * rend, uint64_t) = fi;
             rend++;
         }
@@ -287,10 +288,17 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
             VOIR(EC(c->x[4] + 16, uint8_t) == kEcrits[e].type, "type %d écrit dans %x", EC(c->x[4] + 16, uint8_t), kEcrits[e].cle);
             memcpy((void *)(uintptr_t)(o + kEcrits[e].ou), (void *)(uintptr_t)c->x[4], kEcrits[e].n);
         }
-    } else if (f == kFonctions[F_PANNEAUX].adresse) {
-        const int32_t quel = EC(a1, int32_t);
-        VOIR(EC(a0, uint64_t) == adr(g_vm) && EC(a1 + 16, uint8_t) == 1 && EC(a1 + 40, uint8_t) == 3 && (quel == 0 || quel == 6 || quel == 8), "panneau %d", quel);
-        if (quel >= 0 && quel < 9) g_panneau[quel] = EC(a1 + 24, uint8_t) & 1, g_demandes++;
+    } else if (f == kFonctions[F_EVENEMENT].adresse) {
+        const uint64_t v = vivant(a1 + 24), l = EC(a1 + 48, uint64_t);
+        VOIR(a0 == adr(g_vm) && EC(a1 + 16, uint8_t) == 0xf && !strcmp((char *)(uintptr_t)EC(a1, uint64_t), "show_panel") && EC(a1 + 40, uint8_t) == 0x12 && v &&
+             EC(a1 + 64, uint8_t) == 0x15 && EC(l + 8, int32_t) == 1 && EC(l + 12, int32_t) == -16 && EC(a1 + 88, uint8_t) == 3 && !EC(a1 + 72, uint8_t), "événement mal fait");
+        if (v) {
+            uint8_t *o = (uint8_t *)(uintptr_t)EC(v, uint64_t);
+            const uint64_t oui = EC(l, uint64_t);
+            const int quel = EC(o + 0x5c, int32_t);
+            VOIR(EC(EC(o, uint64_t) + 0x30, uint32_t) == 0x1efc502d && EC(oui + 16, uint8_t) == 3 && (quel == 0 || quel == 6 || quel == 8 || quel == 9), "panneau %d", quel);
+            if (quel >= 0 && quel < 10) g_panneau[quel] = EC(oui, uint8_t) & 1, o[0x55] = !(EC(oui, uint8_t) & 1), g_demandes += quel != 9;
+        }
     } else if (f == kFonctions[F_LUMIERE].adresse || f == kFonctions[F_LUMIERE_CORPS].adresse) {
         VOIR(EC(a0, uint64_t) == adr(g_vm) && EC(a1 + 16, uint8_t) == 0xf && EC(a1 + 40, uint8_t) == 0xf && (EC(a1 + 64, uint8_t) == 4 || EC(a1 + 64, uint8_t) == 5), "arguments d'une lumière");
         VOIR(EC(EC(instance_courante(), uint64_t) + 0x30, uint32_t) == (f == kFonctions[F_LUMIERE].adresse ? 0xc0c4b17u : 0xa4714du) && g_original_vu, "sur le mauvais modèle, ou avant lui");
@@ -1652,6 +1660,8 @@ int main(int n, char **v) {
     strcpy((char *)g_mem + TYPE_ENNEMI, "enemy_base.vscript"), strcpy((char *)g_mem + VARIABLE_VITESSE, "sim.speed_factor");
     strcpy((char *)g_mem + kProprietes[P_CIBLE].nom, "DBG_target"), strcpy((char *)g_mem + kProprietes[P_STICK].nom, "move_input");
     strcpy((char *)g_mem + kProprietes[P_STICK_AJUSTE].nom, "move_input_adjusted");
+    strcpy((char *)g_mem + kPanneaux[0], "HUD_Top_Left_Panel"), strcpy((char *)g_mem + kPanneaux[6], "HUD_Bottom_Left_Panel");
+    strcpy((char *)g_mem + kPanneaux[8], "HUD_Bottom_Right_Panel"), strcpy((char *)g_mem + MONTRER, "show_panel");
     strcpy((char *)g_mem + kProprietes[P_VISIBLE].nom, "visible"), strcpy((char *)g_mem + kProprietes[P_PIVOT].nom, "pivot_position");
     uint8_t *h = calloc(1, 0x40);
     EC(g_mem + 0xf0ac058, uint64_t) = adr(g_moteur), EC(g_moteur + 0xd0, uint64_t) = adr(g_ents), EC(g_moteur + 0xd8, uint64_t) = adr(g_comps);

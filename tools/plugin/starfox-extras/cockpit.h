@@ -33,23 +33,37 @@ static int cockpit_suivi(void) { return cockpit_voulu() || (hud && reglage(R_INT
 
 // ------------------------------------------------------------------------------------------------------ le jeu, par ailleurs
 
-// Les fiches de tous les composants d'un type (son nom haché ; nom : où il est écrit dans main)
-static int requete(SarCpu *c, uint64_t vm, uint32_t type, uint32_t nom, uint64_t *fiches, int max) {
+// Les fiches de tous les composants d'un type (son nom haché ; nom : où il est écrit dans main) ; appele : celui des composants, 0 tous
+static int requete(SarCpu *c, uint64_t vm, uint32_t type, uint32_t nom, uint32_t appele, uint64_t *fiches, int max) {
     struct { uint64_t vm, e, nom; uint32_t type, zero; uint64_t rien[8], sortie; int32_t place, zero2; uint64_t fin; } q = {
-        .vm = vm, .e = lire64(g_main + 0xf0ac058), .nom = g_main + nom, .type = type, .sortie = (uint64_t)(uintptr_t)fiches, .place = max};
+        .vm = vm, .e = lire64(g_main + 0xf0ac058), .nom = g_main + nom, .type = type, .rien = {appele ? g_main + appele : 0}, .sortie = (uint64_t)(uintptr_t)fiches, .place = max};
     if (!bonne(q.e)) return 0;
     const int n = (int32_t)(uint32_t)api->call(c, fonction(F_REQUETE), 1, (uint64_t)(uintptr_t)&q);
     return n < 0 ? 0 : n < max ? n : max;
 }
 
-// Les panneaux du jeu que le tableau de bord remplace : le bouclier et la propulsion (0), les ailes (6), la carte (8). Une
-// fonction des scripts, pas du moteur : son premier argument est l'adresse d'un mot qui contient la machine.
-static void panneau(SarCpu *c, uint64_t vm, int32_t quel, int visible) {
-    const Valeur a[2] = {valeur(1, &quel, 4), valeur(3, &visible, 1)};
-    uint64_t mot = vm;
-    Valeur r = {{0}};
-    c->x[8] = (uint64_t)(uintptr_t)&r;
-    api->call(c, fonction(F_PANNEAUX), 2, (uint64_t)(uintptr_t)&mot, (uint64_t)(uintptr_t)a);
+// Les panneaux du jeu que le tableau de bord remplace : le bouclier et la propulsion (0), les ailes (6), la carte (8). Le jeu
+// (hud_set_individual_elements, 0xac66fc0) envoie « show_panel » à celui qui porte ce nom ; nous aussi : cette fonction-là ne
+// peut être appelée que par un autre script, avec la table de ses liens.
+static const uint32_t kPanneaux[9] = {[0] = 0xc082ce8, [6] = 0xc0eab02, [8] = 0xc0b066e};
+enum { MONTRER = 0xc0a444d };
+static int panneaux_connus(void) {   // ces noms sont bien écrits là
+    return !memcmp(sar_guest_ptr(g_main + kPanneaux[0]), "HUD_Top_Left_Panel", 19) && !memcmp(sar_guest_ptr(g_main + kPanneaux[6]), "HUD_Bottom_Left_Panel", 22) &&
+           !memcmp(sar_guest_ptr(g_main + kPanneaux[8]), "HUD_Bottom_Right_Panel", 23) && !memcmp(sar_guest_ptr(g_main + MONTRER), "show_panel", 11);
+}
+static void panneau(SarCpu *c, uint64_t vm, int quel, int visible) {
+    uint64_t f[8];
+    const int n = requete(c, vm, 0x1efc502d, 0xc0680bc, kPanneaux[quel], f, 8);
+    for (int i = 0; i < n; i++) {
+        if (!bonne(f[i])) continue;
+        const Valeur oui = valeur(3, &visible, 1);
+        const struct { uint64_t valeurs; int32_t n, place; uint64_t rien; } liste_ = {(uint64_t)(uintptr_t)&oui, 1, -16, 0};   // -16 : elle est sur une pile
+        const uint64_t ou = (uint64_t)(uintptr_t)&liste_, mot = g_main + MONTRER, lui[2] = {f[i], (uint32_t)lire_i(f[i] + 0x40)};
+        const int attendre = 0;
+        const Valeur a[4] = {valeur(0xf, &mot, 8), valeur(0x12, lui, sizeof lui), valeur(0x15, &ou, 8), valeur(3, &attendre, 1)};
+        Valeur r;
+        moteur(c, F_EVENEMENT, vm, a, &r);
+    }
 }
 // caches : un bit par panneau ; redire : au bout de combien de temps (ns), car d'autres scripts du jeu écrivent là aussi ; 0 : jamais
 static void panneaux(SarCpu *c, uint64_t vm, int caches, uint64_t redire, uint64_t ns) {
@@ -75,7 +89,7 @@ static void verifier_panneaux(SarCpu *c, uint64_t vm, int caches, uint64_t ns) {
     if (!quand || ns - quand < 600000000u) return;
     uint64_t f[16];
     char dit[80];
-    const int n = requete(c, vm, 0x1efc502d, 0xc0680bc, f, 16);
+    const int n = requete(c, vm, 0x1efc502d, 0xc0680bc, 0, f, 16);
     int l = 0;
     dit[0] = 0;
     for (int i = 0; i < n; i++) {
@@ -98,7 +112,7 @@ static int radio(SarCpu *c, uint64_t vm, uint64_t ns) {
     }
     if ((!bons || bons < n) && ns - cherche > 1000000000u) {
         uint64_t f[4];
-        const int m = requete(c, vm, 0xfcf971bau, 0xc1d8be1, f, 4);
+        const int m = requete(c, vm, 0xfcf971bau, 0xc1d8be1, 0, f, 4);
         cherche = ns, n = 0;
         for (int i = 0; i < m; i++)
             if (bonne(f[i])) vus[n].f = f[i], vus[n].gen = lire_i(f[i] + 0x40), n++;
@@ -168,7 +182,7 @@ static int genre_echo(uint64_t o) {
 static int balayer(SarCpu *c, uint64_t vm, V3 ici, V3 a, V3 droite, float portee, const Verrou *v, Echo *sortie, int max) {
     static uint64_t fiches[REQUETE_MAX];   // un seul fil à la fois
     float rangs[ECHOS_MAX];
-    const int total = requete(c, vm, 0x8bea816f, TYPE_ENNEMI, fiches, REQUETE_MAX);
+    const int total = requete(c, vm, 0x8bea816f, TYPE_ENNEMI, 0, fiches, REQUETE_MAX);
     int n = 0;
     for (int i = 0; i < total; i++) {
         const uint64_t f = fiches[i];

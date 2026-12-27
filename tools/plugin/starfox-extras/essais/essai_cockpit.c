@@ -28,7 +28,7 @@ static int neufs(void) { return frais(g_ns, g_cockpit.ns); }
 static const Mains kTenu = {.boutons = B(SAR_PAD_ZL)};
 
 // Ce que le jeu a de plus autour du cockpit : la caméra du joueur, celle du cockpit, les deux modèles et le script qui choisit
-static uint8_t *g_cam_o, *g_lentille_o, *g_corps_o, *g_verriere_o, *g_choix_o, *g_options_o, *g_mission_o, *g_radio_o, *g_equipe_o, *g_pieces_o;
+static uint8_t *g_cam_o, *g_lentille_o, *g_corps_o, *g_verriere_o, *g_choix_o, *g_options_o, *g_mission_o, *g_radio_o, *g_equipe_o, *g_double_o;
 static int g_ent_modele, g_ent_lentille;
 static Q4 g_q_vaisseau, g_q_camera;     // ce que le vaisseau et la caméra vont prendre à la prochaine étape
 static V3 g_ecart_modele;                // en tonneau, le modèle n'est plus autour de l'œil
@@ -69,7 +69,12 @@ static void dedans(void) {
         EC(g_equipe_o + 0x38 + 4 * k, int32_t) = 255 - 100 * k, EC(lui + 0x3c, int32_t) = 2, EC(lui + 0x40, int32_t) = k + 1;
         refer(g_equipe_o + 0x98 + 0x18 * k, lui);
     }
-    g_pieces_o = simple(0x1efc502d, "hud_panel_controller");
+    static const struct { int quel; const char *nom; } pan[] = {{4, "HUD_Middle_Panel"}, {0, "HUD_Top_Left_Panel"}, {6, "HUD_Bottom_Left_Panel"}, {8, "HUD_Bottom_Right_Panel"}, {9, "HUD_Bottom_Right_Panel"}};
+    for (int k = 0; k < 5; k++) {
+        uint8_t *p = simple(0x1efc502d, "hud_panel_controller");
+        EC(p + 0x5c, int32_t) = pan[k].quel, strcpy((char *)p + 0x60, pan[k].nom);
+        if (pan[k].quel == 9) g_double_o = p;
+    }
     memset(g_panneau, -1, sizeof g_panneau), g_demandes = 0, g_nlumieres = 0;
 }
 // Ce que le jeu fait en plus à chaque étape, dans l'ordre : le vaisseau vole et sa caméra se place, le modèle à montrer est choisi,
@@ -265,6 +270,7 @@ static void essai_regle(void) {
     passer(1000, kRien);
     const int n = g_demandes;
     passer(2100, kRien);
+    VOIR(g_panneau[9] == 0 && g_double_o[0x55], "le deuxième panneau du même nom aussi");
     VOIR(g_demandes - n >= 6 && g_demandes - n <= 12, "redit deux fois par seconde : %d", g_demandes - n);
     regler(R_EPURE, 1);
     passer(60, kRien);
@@ -323,7 +329,7 @@ static void essai_regle(void) {
     VOIR(g_panneau[6] == 0, "une caméra forcée : cachés");
     regler(R_COCKPIT, 0);
     passer(100, kRien);
-    VOIR(g_panneau[6] == 1 && g_panneau[8] == 1, "coupé : rendus");
+    VOIR(g_panneau[6] == 1 && g_panneau[8] == 1 && g_panneau[9] == 1, "coupé : rendus");
     g_etat_o[0xdf] = 0;
     regler(R_COCKPIT, 1);
     passer(100, kRien);
@@ -734,6 +740,8 @@ int main(void) {
     strcpy((char *)g_mem + TYPE_ENNEMI, "enemy_base.vscript"), strcpy((char *)g_mem + VARIABLE_VITESSE, "sim.speed_factor");
     strcpy((char *)g_mem + kProprietes[P_CIBLE].nom, "DBG_target"), strcpy((char *)g_mem + kProprietes[P_STICK].nom, "move_input");
     strcpy((char *)g_mem + kProprietes[P_STICK_AJUSTE].nom, "move_input_adjusted");
+    strcpy((char *)g_mem + kPanneaux[0], "HUD_Top_Left_Panel"), strcpy((char *)g_mem + kPanneaux[6], "HUD_Bottom_Left_Panel");
+    strcpy((char *)g_mem + kPanneaux[8], "HUD_Bottom_Right_Panel"), strcpy((char *)g_mem + MONTRER, "show_panel");
     strcpy((char *)g_mem + kProprietes[P_VISIBLE].nom, "visible"), strcpy((char *)g_mem + kProprietes[P_PIVOT].nom, "pivot_position");
     uint8_t *h = calloc(1, 0x40);
     EC(g_mem + 0xf0ac058, uint64_t) = adr(g_moteur), EC(g_moteur + 0xd0, uint64_t) = adr(g_ents), EC(g_moteur + 0xd8, uint64_t) = adr(g_comps);

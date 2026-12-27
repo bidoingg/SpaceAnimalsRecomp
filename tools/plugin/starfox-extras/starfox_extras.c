@@ -274,7 +274,7 @@ enum {
     F_RAYON = F_FIN_VISEE, F_RAYON_OU, F_RAYON_QUI, F_PHYSIQUE, F_FIN_VUE,                      // une cible est-elle en vue ? (facultatif)
     F_VARIABLE = F_FIN_VUE, F_EFFETS,                                            // ralenti
     F_CAMERA, F_MODELES, F_LAMPES, F_CORPS,                                      // cockpit : gestionnaires remplacés
-    F_LUMIERE, F_SANS_LUMIERE, F_LUMIERE_CORPS, F_SANS_LUMIERE_CORPS, F_PANNEAUX, F_NB   // cockpit : fonctions des scripts appelées
+    F_LUMIERE, F_SANS_LUMIERE, F_LUMIERE_CORPS, F_SANS_LUMIERE_CORPS, F_EVENEMENT, F_NB   // cockpit : fonctions des scripts, puis du moteur, appelées
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -318,7 +318,7 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_SANS_LUMIERE] = {0x948fef0, {0xd503237f, 0xa9be7bfd, 0xf9000bf3, 0x910003fd}},    // clear_material_uniform_overrides
     [F_LUMIERE_CORPS] = {0x9183f40, {0xd503237f, 0xd10383ff, 0xa90b7bfd, 0xa90c57f6}},
     [F_SANS_LUMIERE_CORPS] = {0x9184060, {0xd503237f, 0xa9be7bfd, 0xf9000bf3, 0x910003fd}},
-    [F_PANNEAUX] = {0xac66fc0, {0xd503237f, 0xa9be7bfd, 0xf9000bf3, 0x910003fd}},  // hud_set_individual_elements
+    [F_EVENEMENT] = {0xb72fbc0, {0xd503237f, 0xd10183ff, 0xa9037bfd, 0xa90457f6}},  // component.queue_event
 };
 // Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
 enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE, P_VISIBLE, P_PIVOT, P_A_PIVOT, P_OEIL, P_OEIL_Q };
@@ -1259,7 +1259,7 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     g_sans = sans && *sans ? atoi(sans) : 0;
     g_plan = a->cfg_get("RECOMP_EXTRAS_SET");
     const int camera = visee && intacte(F_CAMERA) && a->override_address(fonction(F_CAMERA), sur_camera);
-    g_panneaux_surs = visee && intacte(F_PANNEAUX);
+    g_panneaux_surs = visee && intacte(F_EVENEMENT) && panneaux_connus();
     int modeles = visee && texte_intact(kProprietes[P_VISIBLE].nom, "visible") && texte_intact(kProprietes[P_PIVOT].nom, "pivot_position");
     for (int f = F_MODELES; f <= F_SANS_LUMIERE_CORPS; f++) modeles = modeles && intacte(f);
     g_modeles_surs = modeles && a->override_address(fonction(F_LAMPES), sur_lampes) && a->override_address(fonction(F_CORPS), sur_corps) && a->override_address(fonction(F_MODELES), sur_modeles);

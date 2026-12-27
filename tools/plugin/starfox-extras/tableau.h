@@ -362,7 +362,7 @@ static void ecran_droit(const Plan *p, const Instruments *i) {
 
 // Petit : un mot, un nombre, une barre
 static void nombre_court(char s[8], float d) {
-    if (d < 1000) snprintf(s, 8, "%d", (int)(d / 10) * 10);
+    if (d < 1000) snprintf(s, 8, "%d", (int)(borne(d, 0, 999) / 10) * 10);
     else snprintf(s, 8, "%.1fK", (double)borne(d, 0, 99000) / 1000);
 }
 static uint32_t ton_cible(const Instruments *i) { return i->ferme ? T_GRIS : i->atteint ? T_ORANGE : T_JAUNE; }
