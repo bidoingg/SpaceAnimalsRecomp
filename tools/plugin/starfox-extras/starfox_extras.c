@@ -6,6 +6,7 @@
 //   - courbe du stick gauche ;
 //   - verrouillage d'une cible ou d'une partie d'un boss, que le vaisseau et les tirs suivent (combat.h, cibles.h, visee.h) ;
 //   - ralenti ;
+//   - vue intérieure de l'Arwing : ses écrans montrent de vraies valeurs, un viseur montre la cible (cockpit.h, tableau.h) ;
 //   - icônes des boutons d'après la manette : PlayStation, Xbox ou Switch (icones.h) ;
 //   - chronomètre de mission, cinématiques sans bandes noires, menu des développeurs.
 //
@@ -18,6 +19,7 @@
 // le début de chaque fonction est comparé avant tout remplacement, et un écart retire la seule option concernée.
 //
 // RECOMP_EXTRAS_LOG=1 : réticule, coups au but, ennemis abattus, cibles, tirs et ralenti dans le journal (essais).
+// RECOMP_EXTRAS_COCKPIT=n : ce que la vue intérieure laisse de côté (essais ; 1 les panneaux du jeu, 2 ses écrans, 4 sa caméra).
 // RECOMP_EXTRAS_PLAYER=1 : le stick gauche est poussé vers la cible verrouillée, comme par un joueur (essais sans personne).
 // RECOMP_EXTRAS_DELAY=ms : le retard de l'image sur le jeu, pour poser les marques (essais ; 16 sinon).
 #include "icones.h"
@@ -46,6 +48,7 @@ enum {
     R_CHRONO, R_BANDES, R_DEV,                                         // jeu
     R_VERROU, R_BOUTON_VERROU, R_SUIVI, R_FLECHIR, R_PORTEE, R_PARTIES,  // visée
     R_RALENTI, R_BOUTON_RALENTI, R_VITESSE, R_DUREE, R_RECHARGE,       // ralenti
+    R_COCKPIT, R_HAUSSE, R_EPURE, R_VISEUR, R_INTERIEUR,               // vue intérieure
     R_NB
 };
 static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
@@ -64,6 +67,9 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_RALENTI] = {"slow_motion", 0, 2},       [R_BOUTON_RALENTI] = {"slow_motion_button", 0, 4},
     [R_VITESSE] = {"slow_motion_speed", 45, 80}, [R_DUREE] = {"slow_motion_length", 2, 6},
     [R_RECHARGE] = {"slow_motion_refill", 1, 2},
+    [R_COCKPIT] = {"cockpit_screens", 0, 1},   [R_HAUSSE] = {"cockpit_height", 1, 2},
+    [R_EPURE] = {"cockpit_clean", 0, 1},       [R_VISEUR] = {"cockpit_targeting", 0, 1},
+    [R_INTERIEUR] = {"cockpit_interior", 0, 1},
 };
 static atomic_int g_reglage[R_NB];
 
@@ -267,7 +273,9 @@ enum {
     F_VOL_ARWING, F_VOL_LANDMASTER, F_VOL_SOUSMARIN, F_TOURELLE,                   // visée : gestionnaires remplacés
     F_LASER, F_LASER_LANDMASTER, F_TIR_CHARGE, F_BOMBE, F_FIN_VISEE,
     F_RAYON = F_FIN_VISEE, F_RAYON_OU, F_RAYON_QUI, F_PHYSIQUE, F_FIN_VUE,                      // une cible est-elle en vue ? (facultatif)
-    F_VARIABLE = F_FIN_VUE, F_EFFETS, F_NB                                       // ralenti
+    F_VARIABLE = F_FIN_VUE, F_EFFETS,                                            // ralenti
+    F_CAMERA, F_MODELES, F_LAMPES, F_CORPS,                                      // cockpit : gestionnaires remplacés
+    F_LUMIERE, F_SANS_LUMIERE, F_LUMIERE_CORPS, F_SANS_LUMIERE_CORPS, F_EVENEMENT, F_NB   // cockpit : fonctions des scripts, puis du moteur, appelées
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -303,9 +311,18 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_PHYSIQUE] = {0xb514d80, {0xf9401808, 0x529e9f09, 0x52800022, 0x72a00589}},  // physics.wait
     [F_VARIABLE] = {0xb6ad600, {0xd503237f, 0xd10103ff, 0xfd000be8, 0xa9027bfd}},  // donne une valeur à une variable du moteur
     [F_EFFETS] = {0xb9b8bc0, {0xd503237f, 0xd10303ff, 0xfd002bea, 0x6d0623e9}},    // les effets avancent (s0 : secondes)
+    [F_CAMERA] = {0xaee8b50, {0xd503237f, 0x6db73bef, 0x6d0133ed, 0x6d022beb}},    // local_projection_camera, draw
+    [F_MODELES] = {0x91f3f80, {0xd503237f, 0xfc170fec, 0x6d012beb, 0x6d0223e9}},   // arwing_reflect_cockpit, late_tick
+    [F_LAMPES] = {0x948c420, {0xd503237f, 0xa9ba7bfd, 0xa9016ffc, 0xa90267fa}},    // arwing_relative_cockpit, tick
+    [F_CORPS] = {0x9182360, {0xd503237f, 0xd10703ff, 0xfd00abea, 0x6d15a3e9}},     // arwing_model, late_tick
+    [F_LUMIERE] = {0x948fdd0, {0xd503237f, 0xd10383ff, 0xa90b7bfd, 0xa90c57f6}},   // set_material_uniform_override_on_slot
+    [F_SANS_LUMIERE] = {0x948fef0, {0xd503237f, 0xa9be7bfd, 0xf9000bf3, 0x910003fd}},    // clear_material_uniform_overrides
+    [F_LUMIERE_CORPS] = {0x9183f40, {0xd503237f, 0xd10383ff, 0xa90b7bfd, 0xa90c57f6}},
+    [F_SANS_LUMIERE_CORPS] = {0x9184060, {0xd503237f, 0xa9be7bfd, 0xf9000bf3, 0x910003fd}},
+    [F_EVENEMENT] = {0xb72fbc0, {0xd503237f, 0xd10183ff, 0xa9037bfd, 0xa90457f6}},  // component.queue_event
 };
 // Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
-enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE };
+enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE, P_VISIBLE, P_PIVOT, P_A_PIVOT, P_NIVEAU, P_OEIL, P_OEIL_Q };
 static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_ENNEMIS] = {0xc0520d7, 0x20340d},      // enemies_killed (entier)
     [P_VAISSEAU] = {0xc1e665e, 0x240680b},    // vehicle_state (composant)
@@ -315,6 +332,14 @@ static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_CIBLE] = {0xc0ade82, 0x240a80f},       // DBG_target (composant)
     [P_STICK] = {0xc1927a4, 0xa0e036},        // move_input (vec2, -1 à 1)
     [P_STICK_AJUSTE] = {0xc0dd18b, 0xa0e837}, // move_input_adjusted (vec2, -60 à 60)
+    // d'un modèle (cockpit.h) :
+    [P_VISIBLE] = {0xc121516, 0x601c07},      // visible (booléen)
+    [P_PIVOT] = {0xc105c82, 0xc0a016},        // pivot_position (vec3)
+    [P_A_PIVOT] = {0xc121516, 0x602510},      // has_pivot_transform (booléen ; ce nom n'est pas dans main, et il ne sert qu'aux erreurs)
+    [P_NIVEAU] = {0xc0f6b61, 0x201004},       // force_lod_level (entier ; -1 : le jeu choisit)
+    // de la caméra de l'Arwing (cockpit.h) ; leurs noms non plus :
+    [P_OEIL] = {0xc121516, 0xc07010},         // le vaisseau dans le décor, d'où elle se place (vec3, +0xa8) : l'œil du pilote est à (-45.5, 0, 10) de là
+    [P_OEIL_Q] = {0xc121516, 0xe15426},       // sa rotation (vec4, +0x18c)
 };
 enum { VARIABLE_VITESSE = 0xc1a6953, TYPE_ENNEMI = 0xc1bb2d2 };   // « sim.speed_factor », « enemy_base.vscript »
 static uint64_t g_main;
@@ -492,6 +517,8 @@ static void sur_souris(SarCpu *c) {
 
 #include "cibles.h"
 #include "combat.h"
+#include "tableau.h"
+#include "cockpit.h"
 
 // Par-dessus l'image du jeu, pour chaque image présentée : le ralenti, la cible, et le marqueur sur le réticule.
 static void dessiner(const SarHudCanvas *c, void *user) {
@@ -507,6 +534,7 @@ static void dessiner(const SarHudCanvas *c, void *user) {
     const Endroit r = suite_lire(&s.reticule, ns);
     const int vu = vol && r.dedans;
     const float x = (vu ? r.x : 0.5f) * c->width, y = (vu ? r.y : 0.5f) * c->height;
+    if (vol) cockpit_dessiner(c, &m, ns);
     if (vol) dessiner_ralenti(c, &toile, &m, x, y, ns);
     if (vol) dessiner_cible(c, &toile, &s, x, y, ns);
     if (!vu) return;   // place inconnue : son et secousse seuls
@@ -549,6 +577,7 @@ static void sur_reticule(SarCpu *c) {
             atomic_store(&g_pilote_ms, t ? t : 1);
         }
         viser(c, vm, moi, pilote, nouveau, bons, pres, loin, vu ? ecran : NULL, ns);
+        cockpit_etape(c, vm, moi, pilote, fiche, ns);
         if (g_trace) {
             static uint64_t somme, pire, cout_dit;
             static int pas_comptes;
@@ -813,12 +842,46 @@ static void prendre_bouton(SarPad *p, uint64_t bouton, int vol, int *pris) {
     if (*pris) p->buttons &= ~bouton;
 }
 
+// (essais) RECOMP_EXTRAS_SET="78:cockpit_height=2,96:cockpit_clean=1" : des options changées en vol, sans rien écrire dans les
+// réglages gardés. Les secondes sont celles de RECOMP_KEY_SCRIPT, depuis la première lecture des entrées. En plus des options :
+// « without » (RECOMP_EXTRAS_COCKPIT), « delay » (RECOMP_EXTRAS_DELAY) et « level » (le niveau de détail de l'intérieur détaillé).
+static const char *g_plan;
+static void suivre_plan(uint64_t t) {
+    static uint64_t debut;
+    if (!debut) debut = t;
+    while (g_plan) {
+        char cle[32];
+        float quand;
+        int n, lu = 0;
+        if (sscanf(g_plan, "%f:%31[a-z_]=%d%n", &quand, cle, &n, &lu) != 3 || !lu) {
+            if (*g_plan) api->log("test plan: not understood from \"%.40s\"", g_plan);
+            g_plan = NULL;
+        } else if ((float)(t - debut) < quand * 1000) {
+            return;
+        } else {
+            int fait = 1;
+            if (!strcmp(cle, "without")) g_sans = n;
+            else if (!strcmp(cle, "level")) g_niveau = n;
+            else if (!strcmp(cle, "delay")) g_retard_image = (int64_t)borne((float)n, 0, 60) * 1000000;
+            else {
+                fait = 0;
+                for (int r = 0; r < R_NB; r++)
+                    if (!strcmp(cle, kReglages[r].cle) && n >= 0 && n <= kReglages[r].max) atomic_store(&g_reglage[r], n), fait = 1;
+            }
+            api->log("test plan: %s = %d at %.1f s%s", cle, n, (float)(t - debut) / 1000, fait ? "" : ", REFUSED");
+            g_plan += lu;
+            g_plan += *g_plan == ',';
+        }
+    }
+}
+
 static void filtre(SarPad *p, void *user) {
     (void)user;
     if (p->player != 0) return;
     static uint64_t debut;      // le début des appuis du tir rapide
     static int etat;            // tir rapide : 0 bouton relâché, 1 il tire, 2 retenu jusqu'au relâchement
     const uint64_t t = maintenant_ms();
+    suivre_plan(t);
     const int vol = en_vol(t), souris = a_la_souris();
     // Le temps du jeu, pour ce qui se compte dans le sien : au ralenti, il avance moins vite que celui-ci.
     static uint64_t avant_t;
@@ -1053,6 +1116,23 @@ static void options_combat(const SarUiBuilder *b) {
     choix(b, R_RECHARGE, "Refill", "How fast the meter fills up again. Hits and kills fill it too.", recharges);
     b->disabled(b, 0);
 }
+static void options_cockpit(const SarUiBuilder *b) {
+    static const char *const hauteurs[] = {"As in the game", "Raised", "High"};
+    const int jeu = ui->host == SAR_UI_HOST_GAME;
+    b->section(b, "Cockpit view");
+    b->text(b, SAR_UI_TONE_DIM, "The game has a view from the pilot's seat: press minus (View or Create; X with the game's N64 buttons) while flying the Arwing. These options bring it to life.");
+    if (jeu && !g_vise_sure) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
+    bascule(b, R_COCKPIT, "Live screens", "The dashboard's three screens show what your ship is doing. Left: shield, wings, boost, laser, bombs, gold rings and kills. Middle: target or slow motion. "
+            "Right: a radar, and your wingmen's shields. The game's own wing display and map make room for them.");
+    b->disabled(b, !reglage(R_COCKPIT));
+    choix(b, R_HAUSSE, "Dashboard height", "In the game, the screens sit half below the picture. Raised brings them into view and hides a little more of the sky. High can cover the foot of a boss's health bar.", hauteurs);
+    bascule(b, R_EPURE, "Only the cockpit's gauges", "Hides the game's own shield, boost, ring and bomb gauges too, in this view only: the left screen shows them all.");
+    b->disabled(b, !reglage(R_VERROU));
+    bascule(b, R_VISEUR, "Targeting array", "A pane of glass beside the reticle shows the locked target as it turns, its distance and the part you aim at, and the health of bosses and aces. It needs Target lock, above, and does nothing with the mouse controls.");
+    b->disabled(b, 0);
+    if (jeu && !g_modeles_surs) return;
+    bascule(b, R_INTERIEUR, "Detailed interior (test)", "Shows the interior made for the cutscenes, with more buttons and finer materials. In long missions its edges may shimmer.");
+}
 
 static void options(const SarUiBuilder *b, void *user) {
     (void)user;
@@ -1091,6 +1171,7 @@ static void options(const SarUiBuilder *b, void *user) {
     choix(b, R_COURBE, "Left stick curve", "Precise: finer aim near the center. Linear: even all the way. Lively: turns harder with less movement. All reach full speed at the edge.", courbes);
 
     options_combat(b);
+    options_cockpit(b);
 
     b->section(b, "Buttons on screen");
     static const char *const icones[] = {"Match my controller", "Nintendo Switch", "PlayStation", "Xbox", "As in the game"};
@@ -1177,13 +1258,24 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     const int vecteurs = a->size >= offsetof(SarPluginApi, vreg_set) + sizeof a->vreg_set && a->vreg_get && a->vreg_set;
     g_ralenti_sur = reticule && vecteurs && texte_intact(VARIABLE_VITESSE, "sim.speed_factor") && intacte(F_VARIABLE) && a->on_guest_frame(sur_presentation, NULL);
     const int effets = g_ralenti_sur && a->is_hooked(fonction(F_EFFETS)) && intacte(F_EFFETS) && a->override_address(fonction(F_EFFETS), sur_effets);
+    // la vue intérieure : sans l'une de ces fonctions, le reste marche encore
+    const char *sans = a->cfg_get("RECOMP_EXTRAS_COCKPIT");
+    g_sans = sans && *sans ? atoi(sans) : 0;
+    g_plan = a->cfg_get("RECOMP_EXTRAS_SET");
+    const int camera = visee && intacte(F_CAMERA) && a->override_address(fonction(F_CAMERA), sur_camera);
+    g_panneaux_surs = visee && intacte(F_EVENEMENT) && panneaux_connus();
+    int modeles = visee && texte_intact(kProprietes[P_VISIBLE].nom, "visible") && texte_intact(kProprietes[P_PIVOT].nom, "pivot_position");
+    for (int f = F_MODELES; f <= F_SANS_LUMIERE_CORPS; f++) modeles = modeles && intacte(f);
+    g_modeles_surs = modeles && a->override_address(fonction(F_LAMPES), sur_lampes) && a->override_address(fonction(F_CORPS), sur_corps) && a->override_address(fonction(F_MODELES), sur_modeles);
     a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s, button icons %d, targeting %d, "
-           "slow motion %d (effects %d)", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
-           g_ralenti_sur, effets);
+           "slow motion %d (effects %d), cockpit models %d camera %d panels %d", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
+           g_ralenti_sur, effets, g_modeles_surs, camera, g_panneaux_surs);
     if (g_trace)
         a->log("settings: lock %d with button %d, steering help %d, bending %d, range %d, parts %d; slow motion %d with button %d, speed %d, length %d, refill %d; rapid fire %d; "
+               "cockpit screens %d, height %d, clean %d, targeting %d, interior %d, without %d; "
                "picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
-               reglage(R_BOUTON_RALENTI), reglage(R_VITESSE), reglage(R_DUREE), reglage(R_RECHARGE), reglage(R_TIR), (int)(g_retard_image / 1000000));
+               reglage(R_BOUTON_RALENTI), reglage(R_VITESSE), reglage(R_DUREE), reglage(R_RECHARGE), reglage(R_TIR), reglage(R_COCKPIT), reglage(R_HAUSSE), reglage(R_EPURE),
+               reglage(R_VISEUR), reglage(R_INTERIEUR), g_sans, (int)(g_retard_image / 1000000));
     return 0;
 }
 

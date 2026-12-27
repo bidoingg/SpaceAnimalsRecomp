@@ -19,6 +19,10 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
+| Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
+| Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield, boost, ring and bomb gauges go too, in this view only. High can cover the foot of a boss's health bar | raised; no |
+| Targeting array | In the cockpit view, a pane of glass beside the reticle shows the locked target as it turns, its distance, the part you aim at, and the health of bosses and aces. It needs the target lock, so it does nothing with the mouse controls | off |
+| Detailed interior (test) | The interior made for the cutscenes, in place of the simple one | off |
 | Button icons | The buttons named in the game's texts look like those of the controller you hold: PlayStation, Xbox or Nintendo Switch, with your remapping. Or always one of the three, or the game's own icons whatever your mapping | match my controller |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
@@ -45,9 +49,10 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I 
 Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
 MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
 
-`essais/` has two test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
-vehicle), and `essai_jeu.c`, which runs the whole mod against a stand-in for the engine. The first lines of each say how to
-build it.
+`essais/` has four test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
+vehicle), `essai_jeu.c`, which runs the whole mod against a stand-in for the engine, `essai_cockpit.c`, which does the same for
+the cockpit view, and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
+of each say how to build it.
 
 ## How it works
 
@@ -89,6 +94,26 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
   shots and bombs know how to home: they get the target itself.
 - ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.
 
+The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h` draws):
+
+- the game's cockpit is a model of its own, placed around the camera. Its three screens play a loop of pictures that has nothing
+  to do with the ship. The mod darkens them through their materials, and draws its instruments over them.
+- the cockpit turns with the ship, and the camera a little later; bumps shake it too. So at each step the mod takes the rotation
+  of both, and puts the corners of each screen through the same perspective as the game does. Between two steps it slides from
+  one to the next, as the engine does with the picture.
+- the values are read from the ship's own state 60 times a second, the radar and the wingmen 10 times. The radar shows what the
+  target lock can see: enemies, bosses, friends, items, and the border of an open area. The outline of a target is made of its collision boxes.
+- when a teammate talks, the game shows it where the middle screen is: that screen fades out meanwhile.
+- nothing changes for the wingmen, the other vehicles, the view from outside, or while someone else flies too. When the view
+  ends, or the option is turned off, the mod gives the models, their lights and the gauges back as they were. During a cutscene
+  or a camera shot the game hides its own gauges, so the mod waits for the end of it.
+- the detailed interior is part of the ship's own model. The mod shows that model in place of the cockpit, a little higher, at
+  the level of detail the cutscenes ask for (the others are hollow), and makes the glass of its canopy clear: as made for the
+  cutscenes, with dark edges, it holds back a quarter to over half of the light. The camera draws from closer meanwhile, or the
+  dashboard would be cut away. It is placed in the world, not around the camera, so far from the middle of a long level its
+  edges may shimmer: hence a test.
+- the ship never turns by itself in this view.
+
 Slow motion is the engine's own `sim.speed_factor`. The game still moves in steps of 1/60 s, with fewer of them, and the
 picture is interpolated between them. The sound keeps its speed. Explosions and sparks do too, unless the game is built with
 `main 0xb9b8bc0` in `hooks.txt`. The speed goes back to 1 as soon as no ship is flying, and when no script has run for 0.6 s
@@ -102,7 +127,10 @@ button) shows three dots. A GameCube controller or a single Joy-Con gets the Xbo
 settings pages that show a whole Switch controller stay as they are.
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
-option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills, targets, shots and the reticle's position to the log.
+option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills, targets, shots and the reticle's position to the log. `RECOMP_EXTRAS_COCKPIT` leaves parts of the cockpit view out, for tests: 1 the game's gauges,
+2 the dark screens, 4 the camera's exact place; add them up for several. `RECOMP_EXTRAS_SET="20:cockpit_height=2,35:cockpit_height=1"`
+changes options that many seconds after the start, without saving them, to compare them in one test flight. In that list, `level`
+is the level of detail of the ship's model behind the detailed interior: 4 when it is left out, the only one that holds it.
 
 The hidden menu's "Hangar" button stays hidden: it loads a level that isn't in the game, and never ends.
 
