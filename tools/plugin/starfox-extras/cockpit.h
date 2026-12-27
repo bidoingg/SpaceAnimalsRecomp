@@ -649,7 +649,7 @@ static V3 ecart_tonneau(uint64_t ns, float *age_ms) {
     return frais(ns, quand) ? e : v3(0, 0, 0);
 }
 static void sur_modeles(SarCpu *c) {
-    static const float kHausses[] = {0, 0.9f, 1.3f};
+    static const float kHausses[] = {0, 0.9f, 1.3f}, kHaussesDetail[] = {0, 0.4f, 0.9f};   // le détaillé a son pupitre plus haut : relevé autant, il couvrirait le réticule
     static struct { uint64_t fiche, ns; int32_t gen; } a_nous;   // l'objet de ce script dont les modèles sont changés : celui du joueur ; quand il a été vu
     static int echange;                                      // le vaisseau se voit à la place du cockpit
     static float hausse;                                     // de combien le tableau de bord est remonté
@@ -702,7 +702,7 @@ static void sur_modeles(SarCpu *c) {
         if (h != hausse) ecrire_pivot(c, vm, &m[1], pivot), hausse = h;
         const int avant = echange;
         if (vu && interieur) {
-            pivot = v3(1, 0, 1.8f + h);
+            pivot = v3(1, 0, 1.8f + (ecrans ? kHaussesDetail[reglage(R_HAUSSE)] : 0));
             ecrire_pivot(c, vm, &m[0], plus(pivot, tonneau)), ecrire_booleen(c, vm, &m[0], P_A_PIVOT, 1);
             ecrire_booleen(c, vm, &m[0], P_VISIBLE, 1), ecrire_booleen(c, vm, &m[1], P_VISIBLE, 0);
             ecrire_niveau(c, vm, &m[0], g_niveau);   // les autres n'ont pas d'intérieur, et le jeu en prend un quand il vole

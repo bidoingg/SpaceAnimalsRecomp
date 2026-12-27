@@ -124,7 +124,7 @@ int main(int n, char **a) {
     g_dossier = n > 1 ? a[1] : NULL;
     essai_places();
     static const struct { const char *nom; float l, h; } vues[] = {{"large", 3440, 1440}, {"tele", 3840, 2160}, {"deck", 1280, 720}};   // (le Deck : l'image du jeu y est en 16:9)
-    static const Vue places[] = {{{0, 0, 0, 1}, 45, {1, 0, 0}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 0.9f}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 1.3f}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 2.7f}, 1}};
+    static const Vue places[] = {{{0, 0, 0, 1}, 45, {1, 0, 0}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 0.9f}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 1.3f}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 2.2f}, 1}};
     static const char *const noms[] = {"jeu", "remonte", "haut", "corps"};
     for (int k = 0; k < 3; k++)
         for (int v = 0; v < 4; v++)

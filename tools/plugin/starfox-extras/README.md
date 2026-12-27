@@ -105,8 +105,9 @@ The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h`
 - nothing changes for the wingmen, the other vehicles, the view from outside, or while someone else flies too. When the view
   ends, or the option is turned off, the mod gives the models, their lights and the gauges back as they were. During a cutscene
   or a camera shot the game hides its own gauges, so the mod waits for the end of it.
-- the detailed interior is part of the ship's own model. The mod shows that model in place of the cockpit, a little higher, and
-  makes its door and windows clear. It is placed in the world, not around the camera, so far from the middle of a long level its
+- the detailed interior is part of the ship's own model. The mod shows that model in place of the cockpit, a little higher, at
+  the level of detail the cutscenes ask for (the others are hollow), and makes its door and windows clear. The camera draws from
+  closer meanwhile, or the dashboard would be cut away. It is placed in the world, not around the camera, so far from the middle of a long level its
   edges may shimmer: hence a test.
 - the ship never turns by itself in this view.
 

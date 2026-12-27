@@ -511,17 +511,17 @@ static void essai_modeles(void) {
     // l'autre intérieur
     regler(R_HAUSSE, 1), regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
-    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f && fabsf(pivot_de(g_corps_o).x - 1) < 0.01f, "l'intérieur du vaisseau : pivot (%f, %f, %f)", pivot_de(g_corps_o).x, pivot_de(g_corps_o).y, pivot_de(g_corps_o).z);
+    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.2f) < 0.01f && fabsf(pivot_de(g_corps_o).x - 1) < 0.01f, "l'intérieur du vaisseau : pivot (%f, %f, %f)", pivot_de(g_corps_o).x, pivot_de(g_corps_o).y, pivot_de(g_corps_o).z);
     VOIR(EC(g_corps_o + 0x48, int32_t) == 4, "le niveau des cinématiques");
     VOIR(g_plans[0] == 1 && g_plans[1] == 0 && plans_rendus(), "vu de près : de %f à %f", g_plans[0], g_plans[1]);
     g_lentille_o[0x62] = 1;
     etapes_cockpit(1, kRien);
     VOIR(g_plans[0] == 1 && g_plans[1] == 5000 && g_lentille_o[0x62] == 1 && EC(g_lentille_o + 0x4c, float) == 25, "le plan lointain qu'elle avait : %f", g_plans[1]);
     g_lentille_o[0x62] = 0;
-    VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.7f) < 1e-5f && lumieres_n(g_corps_o) == 18 && lumiere_dite(g_corps_o, "veh_cin_arwing_glass opacity", 0, 0), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
+    VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.2f) < 1e-5f && lumieres_n(g_corps_o) == 18 && lumiere_dite(g_corps_o, "veh_cin_arwing_glass opacity", 0, 0), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
     g_pause = 1;
     etapes_cockpit(10, kRien);
-    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f && g_plans[0] == 1, "en pause aussi");
+    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.2f) < 0.01f && g_plans[0] == 1, "en pause aussi");
     regler(R_INTERIEUR, 0);   // coupé en pause : il reste montré, avec ses matières, puis tout est rendu ensemble
     etapes_cockpit(3, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && lumieres_n(g_corps_o) == 18, "coupé en pause : %d", lumieres_n(g_corps_o));
@@ -538,7 +538,7 @@ static void essai_modeles(void) {
     g_ecart_modele = ecart;
     voler_cockpit();
     appeler(F_MODELES, g_choix_o, 0, original_choix);
-    const V3 rendu = plus(q_tourner(g_q_vaisseau, moins(pivot_de(g_corps_o), v3(1, 0, 2.7f))), ecart);
+    const V3 rendu = plus(q_tourner(g_q_vaisseau, moins(pivot_de(g_corps_o), v3(1, 0, 2.2f))), ecart);
     VOIR(norme(rendu) < 0.01f, "en tonneau, il reste autour de l'œil : à %f", norme(rendu));
     g_q_vaisseau = (Q4){0, 0, 0, 1}, g_ecart_modele = v3(0, 0, 0);
     etapes_cockpit(2, kRien);
