@@ -9,19 +9,21 @@ static int g_faits, g_rates;
 
 static FILE *g_svg;
 static int g_formes, g_points;
-static void compte(const float *xy, int n) {
-    g_formes++, g_points += n;
+static uint32_t g_somme;   // de tout ce qui est dessiné
+static void compte(const float *xy, int n, uint32_t q) {
+    g_formes++, g_points += n, g_somme = g_somme * 31 + q;
+    for (int i = 0; i < 2 * n; i++) g_somme = g_somme * 31 + (uint32_t)(int32_t)(xy[i] * 16);
     for (int i = 0; i < 2 * n; i++) VOIR(isfinite(xy[i]) && fabsf(xy[i]) < 1e5f, "un point à %f", xy[i]);
 }
 static void ecrire_points(const float *xy, int n) { for (int i = 0; i < n; i++) fprintf(g_svg, "%.2f,%.2f ", xy[2 * i], xy[2 * i + 1]); }
 static void d_ligne(const SarHudCanvas *c, const float *xy, int n, int ferme, float e, uint32_t q) {
-    (void)c, compte(xy, n);
+    (void)c, compte(xy, n, q);
     if (!g_svg) return;
     fprintf(g_svg, "<poly%s fill='none' stroke='rgb(%u,%u,%u)' stroke-opacity='%.3f' stroke-width='%.2f' points='", ferme ? "gon" : "line", q & 255, q >> 8 & 255, q >> 16 & 255, (q >> 24) / 255.0, e);
     ecrire_points(xy, n), fprintf(g_svg, "'/>\n");
 }
 static void d_plein(const SarHudCanvas *c, const float *xy, int n, uint32_t q) {
-    (void)c, compte(xy, n);
+    (void)c, compte(xy, n, q);
     if (!g_svg) return;
     fprintf(g_svg, "<polygon fill='rgb(%u,%u,%u)' fill-opacity='%.3f' points='", q & 255, q >> 8 & 255, q >> 16 & 255, (q >> 24) / 255.0);
     ecrire_points(xy, n), fprintf(g_svg, "'/>\n");
@@ -41,7 +43,7 @@ static void boite(Fil *f, V3 o, V3 d, float lacet, float tangage, int visee) {
 static void scene(int n) {
     srand(3);
     g_i = (Instruments){.genre = ARWING, .bouclier = 0.82f, .points = 209, .laser = 1, .bombes = 3, .anneaux = 2, .abattus = 47, .charge = 0.35f, .energie = 0.7f, .equipier = {{1, 0.9f}, {1, 0.45f}, {1, 0.2f}},
-                        .portee = 9000, .vie = -1, .partie = -1, .ralenti = 1, .reserve = 0.8f, .t = 3.1f, .age = 5};
+                        .portee = 9000, .vie = -1, .partie = -1, .ralenti = 1, .reserve = 0.8f, .t = 3.1f, .age = 5, .permis = 1};
     for (int k = 0; k < 14; k++) g_i.echo[g_i.nechos++] = (Echo){tirage(-0.5f, 0.5f), tirage(0.1f, 0.95f), tirage(-0.2f, 0.2f), k % 5 == 4 ? E_OBJET : E_ENNEMI};
     for (int k = 0; k < 3; k++) g_i.echo[g_i.nechos++] = (Echo){-0.25f + 0.25f * (float)k, k == 1 ? -0.2f : 0.12f, 0, E_AMI};
     if (n == 1) {   // verrouillé, sur un trajet
@@ -62,7 +64,7 @@ static void scene(int n) {
         for (int k = 0; k < 7; k++) boite(&g_i.fil[k], v3(tirage(-0.6f, 0.6f), tirage(-0.5f, 0.5f), tirage(-0.5f, 0.5f)), v3(tirage(0.1f, 0.35f), tirage(0.1f, 0.3f), tirage(0.1f, 0.3f)), 0.5f, -0.2f, k == 2);
         g_i.nfils = 7;
     }
-    if (n == 3) g_i.cherche = 1, g_i.pousse = 1, g_i.laser = 2, g_i.renfort = 1, g_i.points = 383, g_i.bouclier = 1, g_i.bombes = 9, g_i.equipier[1].la = 0, g_i.charge = 0.6f;
+    if (n == 3) g_i.cherche = 1, g_i.pousse = 1, g_i.laser = 2, g_i.renfort = 1, g_i.points = 383, g_i.bouclier = 1, g_i.bombes = 9, g_i.equipier[1].la = -1, g_i.equipier[1].vie = 0, g_i.equipier[2].la = 0, g_i.charge = 0.6f;
 }
 
 // Un tableau de bord schématique, d'après les mesures du modèle : la casquette, la planche, les montants
@@ -86,7 +88,7 @@ static void image(const char *nom, float l, float h, const Vue *v) {
         fprintf(g_svg, "<svg xmlns='http://www.w3.org/2000/svg' width='%.0f' height='%.0f' viewBox='0 0 %.0f %.0f'>\n<defs><linearGradient id='c' x1='0' x2='0' y1='0' y2='1'><stop offset='0' stop-color='#2a4a78'/><stop offset='.7' stop-color='#9fb6c8'/></linearGradient></defs><rect width='100%%' height='100%%' fill='url(#c)'/>\n", l, h, l, h);
     }
     decor(&c, v);
-    g_formes = g_points = 0;
+    g_formes = g_points = 0, g_somme = 0;
     tableau_dessiner(&c, &g_i, v, 1, 1, 1);
     if (g_dossier) printf("%s : %d formes, %d points\n", nom, g_formes, g_points);
     VOIR(g_formes < 760 && g_points < 9000, "%s : %d formes, %d points", nom, g_formes, g_points);
@@ -132,6 +134,35 @@ int main(int n, char **a) {
                 scene(s), image(nom, vues[k].l, vues[k].h, &places[v]);
                 VOIR(g_formes > 130, "%s : %d formes", nom, g_formes);
             }
+    // chaque valeur que promettent les options se voit, quelles que soient l'image et la hauteur
+    const char *dossier = g_dossier;
+    g_dossier = NULL;
+    for (int k = 0; k < 3; k++)
+        for (int v = 0; v < 4; v++) {
+            uint32_t sommes[16];
+            for (int s = 0; s < 16; s++) {
+                scene(1);
+                if (s == 1) g_i.anneaux = 1;
+                if (s == 2) g_i.abattus = 48;
+                if (s == 3) g_i.bombes = 2;
+                if (s == 4) g_i.laser = 2;
+                if (s == 5) g_i.bouclier = 0.7f, g_i.points = 178;
+                if (s == 6) g_i.energie = 0.3f;
+                if (s == 7) g_i.charge = 0.9f;
+                if (s == 8) g_i.aile[0] = 2;
+                if (s == 9) g_i.equipier[1].la = 0;
+                if (s == 10) g_i.equipier[1].la = -1;
+                if (s == 11) g_i.vie = 0.2f;
+                if (s == 12) g_i.dist = 5000;
+                if (s == 13) g_i.seul = 1;
+                if (s == 14) g_i.surchauffe = g_i.froid = 1;
+                if (s == 15) g_i.aile[1] = 1;
+                image("valeurs", vues[k].l, vues[k].h, &places[v]);
+                sommes[s] = g_somme;
+                for (int j = 0; j < s; j++) VOIR(sommes[j] != sommes[s], "%s %s : %d et %d se ressemblent", vues[k].nom, noms[v], j, s);
+            }
+        }
+    g_dossier = dossier;
     // de travers, sorti de l'image, l'œil dans l'écran : rien de tout cela ne doit sortir des bornes
     g_dossier = NULL;
     for (int k = 0; k < 4000; k++) {

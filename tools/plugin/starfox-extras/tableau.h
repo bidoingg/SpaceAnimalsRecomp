@@ -23,14 +23,15 @@ typedef struct {
     float charge, energie;               // du laser ; de la propulsion : 1 pleine
     int pousse, freine, froid, surchauffe;   // froid : il refuse, le temps de se remplir ; surchauffe : il a été vidé
     float touche;                        // 1 à l'instant d'un choc, puis 0
-    struct { int la; float vie; } equipier[3];   // Falco, Slippy, Peppy
+    struct { int la; float vie; } equipier[3];   // Falco, Slippy, Peppy ; la : 1 il vole ici, 0 il est ailleurs, -1 abattu
     int radio;                           // le jeu montre un message sur l'écran du milieu
     int nechos;
     float portee;                        // du radar, unités du jeu
     int bord;                            // une zone ouverte a un bord, où le jeu fait demi-tour : ses coins, à droite et devant
     float coin[4][2];
     Echo echo[ECHOS_MAX];
-    int verrou, cherche, seul, atteint, ferme, bombe, cachee, partie;   // la cible
+    int permis;                          // une cible peut être verrouillée, là, maintenant
+    int verrou, cherche, seul, atteint, ferme, bombe, cachee, partie;   // la cible ; seul : le mod la suit de lui-même
     float dist, approche, vie, a_portee;       // approche : unités par seconde, positive si elle vient ; vie : 0 à 1, -1 inconnue ; a_portee : dist / portée des lasers
     char quoi[16];
     float age;                           // secondes depuis que cette cible est prise
@@ -182,9 +183,10 @@ enum {   // 0xBBGGRR
 };
 static uint32_t ton_niveau(float k) { return k > 0.5f ? T_VERT : k > 0.25f ? T_JAUNE : T_ROUGE; }
 static float battement(float t, float hz) { return 0.5f + 0.5f * cosf(t * hz * TOUR); }
-// Les seuils du jeu pour le bouclier : jaune, rouge, puis il clignote
-static uint32_t ton_bouclier(const Instruments *i) { return i->points < 85 ? T_ROUGE : i->points < (i->renfort ? 234 : 170) ? T_JAUNE : T_VERT; }
-static int bouclier_bas(const Instruments *i) { return i->points < 64; }
+// Les seuils du jeu pour le bouclier : jaune (170 sur 255, 234 sur 383), rouge (85), puis il clignote (64)
+static uint32_t ton_bouclier(const Instruments *i) { return i->bouclier < (i->renfort ? 0.222f : 0.333f) ? T_ROUGE : i->bouclier < (i->renfort ? 0.611f : 0.667f) ? T_JAUNE : T_VERT; }
+static int bouclier_bas(const Instruments *i) { return i->bouclier < (i->renfort ? 0.167f : 0.251f); }
+static int bouclier_dit(const Instruments *i) { return (int)ceilf(i->bouclier * (i->renfort ? 150 : 100) - 0.01f); }   // 100 : plein ; 150 avec trois anneaux d'or
 #define CHARGE_PRETE 0.4719f   // un tir chargé part à partir de là
 
 // Le verre : il couvre l'animation que le jeu y montre
@@ -229,7 +231,7 @@ static void silhouette(const Plan *p, const Instruments *i, float x, float y, fl
 
 // Une jauge : son nom s'il y a la place, puis une barre
 static void rangee(const Plan *p, float g, float d, float y, float h, const char *nom, float k, uint32_t ton, float vif) {
-    const float x = d - g > 0.75f ? g + plan_largeur("BOOST", h) + 0.08f : g, e = 0.018f;
+    const float x = d - g > 0.75f ? g + plan_largeur("CHARGE", h) + 0.08f : g, e = 0.018f;
     if (x > g) plan_texte(p, g, y, h, -1, plan_ton(p, ton, 0.9f), nom);
     plan_cadre(p, x, y, d, y + h, 0.008f, plan_ton(p, ton, 0.5f));
     if (k > 0.01f) plan_boite(p, x + e, y + e, x + e + (d - x - 2 * e) * borne(k, 0, 1), y + h - e, plan_ton(p, ton, 0.9f * vif));
@@ -244,14 +246,20 @@ static void ecran_gauche(const Plan *p, const Instruments *i) {
     // le vaisseau, le niveau du laser à son nez
     silhouette(p, i, mx, 0.60f, 0.43f);
     for (int n = 0; n < 3; n++) {
-        const float x = mx + ((float)n - 1) * 0.10f;
-        plan_boite(p, x - 0.025f, 0.04f, x + 0.025f, 0.11f, n <= i->laser ? plan_ton(p, i->laser == 2 ? T_BLEU : T_VERT, 1) : sombre);
+        const float x = mx - 0.06f + ((float)n - 1) * 0.09f;
+        plan_boite(p, x - 0.025f, 0.03f, x + 0.025f, 0.10f, n <= i->laser ? plan_ton(p, i->laser == 2 ? T_BLEU : T_VERT, 1) : sombre);
     }
 
-    // le bouclier : un nombre (100 : plein ; 150 avec trois anneaux d'or) et dix cases
+    // les ennemis abattus à côté, comme le jeu les écrit ; les anneaux d'or sous les tuyères
+    char abattus[8];
+    snprintf(abattus, sizeof abattus, "%03d", i->abattus);
+    plan_texte(p, l - 0.04f, 0.03f, 0.125f, 1, pale, abattus);
+    for (int n = 0; n < 3; n++) plan_rond(p, mx + 0.115f * ((float)n - 1), 0.935f, 0.040f, n < i->anneaux ? 0.022f : 0.014f, plan_ton(p, T_OR, n < i->anneaux ? 1 : 0.28f));
+
+    // le bouclier : un nombre et dix cases
     const int cote = large > 1.0f;   // à côté du nombre, ou dessous
     const float x0 = cote ? g + 0.62f : g, y0 = cote ? 0.08f : 0.32f, y1 = cote ? 0.27f : 0.40f, pas = (d - x0) / 10;
-    plan_nombre(p, g, 0.07f, 0.20f, -1, plan_ton(p, melange(ton, 0xFFFFFF, 0.3f), vif), (int)ceilf(i->points / 2.55f - 0.01f));
+    plan_nombre(p, g, 0.07f, 0.20f, -1, plan_ton(p, melange(ton, 0xFFFFFF, 0.3f), vif), bouclier_dit(i));
     for (int n = 0; n < 10; n++) {
         const float k = borne(i->bouclier * 10 - (float)n, 0, 1), x = x0 + pas * (float)n;
         plan_boite(p, x, y0, x + pas * 0.78f, y1, sombre);
@@ -262,21 +270,14 @@ static void ecran_gauche(const Plan *p, const Instruments *i) {
     const int prete = i->charge >= CHARGE_PRETE;
     const float yp = cote ? 0.38f : 0.48f, yc = cote ? 0.57f : 0.62f, h = cote ? 0.13f : 0.10f;
     rangee(p, g, d, yp, h, "BOOST", i->energie, feu, i->surchauffe ? 0.4f + 0.6f * battement(i->t, 3) : 1);
-    rangee(p, g, d, yc, h, "LASER", i->charge, prete ? T_PALE : i->laser == 2 ? T_BLEU : T_VERT, prete ? 0.7f + 0.3f * battement(i->t, 6) : 1);
+    rangee(p, g, d, yc, h, "CHARGE", i->charge, prete ? T_PALE : i->laser == 2 ? T_BLEU : T_VERT, prete ? 0.7f + 0.3f * battement(i->t, 6) : 1);
 
-    // les bombes, les anneaux, les ennemis abattus
-    const float yb = 0.78f, ht = 0.15f;
-    float x = g;
+    // les bombes
+    const float yb = 0.78f, ht = 0.15f, x = g;
     if (i->bombes >= 0) {
         plan_rond(p, x + 0.06f, yb + ht / 2, 0.058f, 0, plan_ton(p, i->bombes ? T_ROUGE : T_GRIS, i->bombes ? 0.95f : 0.35f));
         plan_nombre(p, x + 0.16f, yb, ht, -1, i->bombes ? pale : plan_ton(p, T_GRIS, 0.5f), i->bombes);
-        x += 0.40f;
     }
-    if (d - x > 0.42f) {
-        for (int n = 0; n < 3; n++) plan_rond(p, x + 0.07f + 0.15f * (float)n, yb + ht / 2, 0.055f, 0.02f, plan_ton(p, T_OR, n < i->anneaux ? 1 : 0.25f));
-        x += 0.52f;
-    }
-    if (d - x > 0.38f) plan_nombre(p, d, yb, ht, 1, pale, i->abattus);
 }
 
 // -------------------------------------------------------------------------------------------------------------- l'écran droit
@@ -304,7 +305,7 @@ static void ecran_droit(const Plan *p, const Instruments *i) {
         if (i->libre) plan_rond(p, x, my, rr, 0.007f, plan_ton(p, T_VERT, 0.25f));
         else plan_arc_dans(p, x, my, rr, x, y, r, 0.007f, plan_ton(p, T_VERT, 0.25f));
     }
-    const float vise = 0.42f;   // ce que l'on voit devant soi : 24 degrés de chaque côté
+    const float vise = atanf(p->c->width / p->c->height * tanf(22.5f / DEG));   // ce que l'image montre, de chaque côté
     for (int s = -1; s <= 1; s += 2) plan_corde(p, x, my, x + (float)s * sinf(vise) * 3 * r, my - cosf(vise) * 3 * r, x, y, r, 0.007f, plan_ton(p, T_VERT, 0.35f));
     for (int n = 0; i->bord && n < 4; n++) {   // le bord de la zone
         const float *a = i->coin[n], *b = i->coin[(n + 1) & 3];
@@ -319,9 +320,10 @@ static void ecran_droit(const Plan *p, const Instruments *i) {
             if (gros != passe || e->genre > E_TIR) continue;
             float ex = e->x * ech, ey = my - e->y * ech - y;
             const float loin = sqrtf(ex * ex + ey * ey), max = r * 0.93f;
-            if (loin > max) {   // hors du radar : au bord, plus pâle, seulement ce qui compte
+            if (loin > max) {   // hors du radar : au bord, plus pâle, seulement ce qui compte. Dans la même direction, vue du vaisseau
                 if (!gros && e->genre != E_AMI) continue;
-                ex *= max / loin, ey *= max / loin;
+                const float oy = my - y, dy = ey - oy, aa = ex * ex + dy * dy, bb = oy * dy, k = aa > 1e-8f ? (-bb + sqrtf(fmaxf(bb * bb - aa * (oy * oy - max * max), 0))) / aa : 0;
+                ex *= k, ey = oy + dy * k;
             }
             const uint32_t ton = ton_echo(e->genre);
             const float a = loin > max ? 0.6f : 1, t = e->genre == E_BOSS ? 0.052f : gros ? 0.044f : e->genre == E_TIR ? 0.016f : 0.026f;
@@ -344,13 +346,15 @@ static void ecran_droit(const Plan *p, const Instruments *i) {
     const int entier = d - g > 1.25f;
     for (int n = 0; n < 3; n++) {
         const float y0 = 0.12f + 0.30f * (float)n, k = borne(i->equipier[n].vie, 0, 1);
-        const int la = i->equipier[n].la;
-        const uint32_t ton = la ? ton_niveau(k) : T_GRIS;
+        const int etat = i->equipier[n].la, la = etat > 0;
+        const uint32_t ton = la ? ton_niveau(k) : etat < 0 ? T_ROUGE : T_GRIS;
         const char court[2] = {nom[n][0], 0};
-        plan_texte(p, g, y0, ht, -1, plan_ton(p, la ? T_BLEU : T_GRIS, la ? 1 : 0.4f), entier ? nom[n] : court);
+        plan_texte(p, g, y0, ht, -1, plan_ton(p, la ? T_BLEU : ton, la ? 1 : 0.55f), entier ? nom[n] : court);
         const float xb = g + (entier ? plan_largeur("SLIPPY", ht) + 0.08f : 0.16f);
         plan_cadre(p, xb, y0 + 0.02f, d, y0 + ht - 0.02f, 0.008f, plan_ton(p, ton, 0.5f));
         if (la && k > 0) plan_boite(p, xb + 0.015f, y0 + 0.035f, xb + 0.015f + (d - xb - 0.03f) * k, y0 + ht - 0.035f, plan_ton(p, ton, k > 0.25f ? 0.9f : 0.5f + 0.5f * battement(i->t, 2)));
+        else if (!etat && k > 0) plan_boite(p, xb + 0.015f, y0 + 0.035f, xb + 0.015f + (d - xb - 0.03f) * k, y0 + ht - 0.035f, plan_ton(p, ton, 0.35f));   // ailleurs
+        else if (etat < 0) plan_trait(p, g - 0.02f, y0 + ht / 2, d, y0 + ht / 2, 0.012f, plan_ton(p, ton, 0.8f));                                          // abattu : rayé
     }
 }
 
@@ -364,10 +368,17 @@ static void nombre_court(char s[8], float d) {
 static uint32_t ton_cible(const Instruments *i) { return i->ferme ? T_GRIS : i->atteint ? T_ORANGE : T_JAUNE; }
 static void ecran_milieu(const Plan *p, const Instruments *i) {
     const float l = p->l, g = 0.06f * l, d = l - g;
-    const char *mot = bouclier_bas(i) && battement(i->t, 1) > 0.5f ? "SHIELD" : i->verrou ? i->ferme ? "CLOSED" : i->bombe ? "BOMB" : i->cachee ? "HIDDEN" : "LOCK"
+    if (bouclier_bas(i) && battement(i->t, 1) > 0.5f) {   // une demi-seconde sur deux : le mot, et ce qui en reste
+        const uint32_t q = plan_ton(p, T_ROUGE, 1);
+        plan_texte(p, l / 2, 0.14f, 0.25f, 0, q, "SHIELD");
+        plan_nombre(p, l / 2, 0.51f, 0.22f, 0, plan_ton(p, T_PALE, 1), bouclier_dit(i));
+        plan_boite(p, g, 0.80f, d, 0.91f, plan_ton(p, T_ROUGE, 0.25f)), plan_boite(p, g, 0.80f, g + (d - g) * i->bouclier, 0.91f, q);
+        return;
+    }
+    const char *mot = i->verrou ? i->ferme ? "CLOSED" : i->bombe ? "BOMB" : i->cachee ? "HIDDEN" : i->seul ? "AUTO" : "LOCK"
                       : i->cherche ? "SEARCH" : i->ralenti == 2 ? "SLOW" : i->surchauffe ? "HOT" : i->libre ? "FREE" : "ROUTE";
-    const uint32_t ton = !strcmp(mot, "SHIELD") || !strcmp(mot, "HOT") ? T_ROUGE : i->verrou ? ton_cible(i) : i->cherche ? T_PALE : i->ralenti == 2 ? T_BLEU : T_VERT;
-    plan_texte(p, l / 2, strlen(mot) > 5 ? 0.14f : 0.11f, strlen(mot) > 5 ? 0.25f : 0.30f, 0, plan_ton(p, ton, i->cherche && !i->verrou ? 0.5f + 0.5f * battement(i->t, 2) : 1), mot);
+    const uint32_t ton = !strcmp(mot, "HOT") ? T_ROUGE : i->verrou ? ton_cible(i) : i->cherche ? T_PALE : i->ralenti == 2 ? T_BLEU : T_VERT;
+    plan_texte(p, l / 2, strlen(mot) > 5 ? 0.14f : 0.11f, strlen(mot) > 5 ? 0.25f : 0.30f, 0, plan_ton(p, ton, i->cherche && !i->verrou ? 0.5f + 0.5f * battement(i->t, 2) : i->seul ? 0.7f : 1), mot);
     if (i->verrou) {
         char s[8];
         nombre_court(s, i->dist);
@@ -434,7 +445,7 @@ static void viseur(const Plan *p, const Instruments *i) {
         plan_texte(p, 0.03f, 0.03f, 0.065f, -1, plan_ton(p, T_PALE, 1), i->quoi);
         nombre_court(s, i->dist);
         plan_texte(p, 0.03f, 0.885f, 0.080f, -1, plan_ton(p, ton, 1), s);
-        const char *mot = i->ferme ? "CLOSED" : i->cachee ? "HIDDEN" : i->bombe ? "BOMB" : i->atteint ? "IN RANGE" : i->a_portee > 1 ? "FAR" : "AIM";
+        const char *mot = i->ferme ? "CLOSED" : i->cachee ? "HIDDEN" : i->bombe ? "BOMB" : i->atteint ? "IN RANGE" : i->a_portee > 1 ? "FAR" : i->seul ? "AUTO" : "AIM";
         plan_texte(p, l - 0.03f, 0.885f, 0.065f, 1, plan_ton(p, ton, 1), mot);
         if (i->vie >= 0) {
             plan_boite(p, 0.03f, 0.825f, l - 0.03f, 0.855f, plan_ton(p, ton, 0.22f));
@@ -465,8 +476,9 @@ typedef struct {
     float champ;    // de la caméra, de haut en bas, en degrés
     V3 pivot;       // ce dont il est décalé ; (1, 0, 0) dans le jeu
     int corps;      // l'intérieur des cinématiques, qui fait partie du vaisseau, à la place de celui du jeu
+    V3 ecart;       // lui est dans le décor : de combien une secousse y déplace l'œil
 } Vue;
-static const Vue kVueDuJeu = {{0, 0, 0, 1}, 45, {1, 0, 0}, 0};
+static const Vue kVueDuJeu = {{0, 0, 0, 1}, 45, {1, 0, 0}, 0, {0, 0, 0}};
 static const struct { V3 coin[4]; float l; } kEcrans[2][3] = {{   // haut gauche, haut droit, bas droit, bas gauche, vus de l'œil ; largeur / hauteur
     {{{-3.80563f, -5.73240f, 14.88584f}, {-5.49751f, -4.45733f, 14.88584f}, {-5.21185f, -4.07822f, 13.99864f}, {-3.51996f, -5.35330f, 13.99864f}}, 2.1055f},
     {{{-7.4463f, -0.6430f, 14.3680f}, {-7.4463f, 0.6430f, 14.3680f}, {-7.0508f, 0.6430f, 13.7125f}, {-7.0508f, -0.6430f, 13.7125f}}, 1.680f},
@@ -476,7 +488,10 @@ static const struct { V3 coin[4]; float l; } kEcrans[2][3] = {{   // haut gauche
     {{{-7.4463f, -0.6430f, 13.630f}, {-7.4463f, 0.6430f, 13.630f}, {-7.0508f, 0.6430f, 12.990f}, {-7.0508f, -0.6430f, 12.990f}}, 1.680f},
     {{{-5.49751f, 4.45730f, 13.087f}, {-3.80563f, 5.73213f, 13.087f}, {-3.51996f, 5.35328f, 12.199f}, {-5.21185f, 4.07820f, 12.199f}}, 2.1055f},
 }};
-static V3 oeil(const Vue *v) { return v3(4.138206f - v->pivot.x, -v->pivot.y, 17.5805998f - v->pivot.z); }
+static V3 oeil(const Vue *v) {
+    const V3 e = v3(4.138206f - v->pivot.x, -v->pivot.y, 17.5805998f - v->pivot.z);
+    return v->corps ? plus(e, v->ecart) : e;
+}
 // Un point du cockpit, en pixels ; 0 : trop près de l'œil, ou derrière
 static int vers_image(const SarHudCanvas *c, const Vue *v, V3 m, float *s) {
     const V3 d = q_tourner(v->q, moins(m, oeil(v)));
@@ -498,7 +513,7 @@ static int poser_part(Plan *p, const SarHudCanvas *c, const Vue *v, int e, float
 // visible quand le vaisseau vole droit. U : largeur, depuis le bord près du pilote ; V : hauteur, depuis le haut.
 static void part_visible(const SarHudCanvas *c, const Vue *v, int e, float *U, float *V) {
     const V3 *k = kEcrans[v->corps][e].coin, x = moins(k[1], k[0]), y = moins(k[3], k[0]);
-    const Vue droit = {{0, 0, 0, 1}, 45, v->pivot, v->corps};
+    const Vue droit = {{0, 0, 0, 1}, 45, v->pivot, v->corps, {0, 0, 0}};
     float mieux = 0;
     *U = *V = 0;
     for (int j = 20; j > 5; j--)

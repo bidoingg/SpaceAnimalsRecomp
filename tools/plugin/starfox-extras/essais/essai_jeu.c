@@ -208,6 +208,12 @@ static uint32_t champ_ecrit(uint64_t cle) {
         if (kEcrits[i].cle == cle) return (uint32_t)i;
     return UINT32_MAX;
 }
+// Ce qu'un script écrit reste d'abord dans une copie : le moteur la voit aussitôt, l'objet n'est à jour qu'à la phase suivante
+static struct { uint64_t cam; Q4 q; V3 o; } g_copie;   // de la caméra du cockpit
+static void valider(void) {
+    if (g_copie.cam) memcpy((void *)(uintptr_t)(g_copie.cam + 0x18c), &g_copie.q, 16), memcpy((void *)(uintptr_t)(g_copie.cam + 0xa8), &g_copie.o, 12);
+    g_copie.cam = 0;
+}
 // Les fonctions des scripts : leur premier argument est l'adresse d'un mot qui contient la machine
 static int g_panneau[9];                 // ce que le greffon a demandé en dernier : -1 rien, 0 caché, 1 montré
 static int g_demandes;                   // combien de fois
@@ -255,6 +261,8 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         else if (cle == 0xa0e036) rendre_valeur(c, 5, &EC(o + 0x118, float), 8);
         else if (cle == 0xa0e837) rendre_valeur(c, 5, &EC(o + 0x120, float), 8);
         else if (cle == 0x601c07) rendre_valeur(c, 3, &EC(o + 0x54, uint8_t), 1);
+        else if (cle == 0xe15426) rendre_valeur(c, 7, g_copie.cam == o ? (void *)&g_copie.q : (void *)&EC(o + 0x18c, float), 16);
+        else if (cle == 0xc07010) rendre_valeur(c, 6, g_copie.cam == o ? (void *)&g_copie.o : (void *)&EC(o + 0xa8, float), 12);
         else VOIR(0, "propriété inconnue %llx", (unsigned long long)cle);
     } else if (f == kFonctions[F_COMPOSANT].adresse) rend = vivant(a0);
     else if (f == kFonctions[F_REQUETE].adresse) {

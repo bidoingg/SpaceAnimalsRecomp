@@ -31,6 +31,7 @@ static const Mains kTenu = {.boutons = B(SAR_PAD_ZL)};
 static uint8_t *g_cam_o, *g_lentille_o, *g_corps_o, *g_verriere_o, *g_choix_o, *g_options_o, *g_mission_o, *g_radio_o, *g_equipe_o, *g_pieces_o;
 static int g_ent_modele, g_ent_lentille;
 static Q4 g_q_vaisseau, g_q_camera;     // ce que le vaisseau et la caméra vont prendre à la prochaine étape
+static V3 g_ecart_modele;                // en tonneau, le modèle n'est plus autour de l'œil
 static int g_lentille_ns;               // l'original de la caméra est passé, combien de fois
 static uint8_t *simple(uint32_t nom, const char *texte) { return composant(g_ent_vaisseau, type_de(nom, texte, 0, NULL)); }
 static void poser_v(uint8_t *ou, V3 v) { memcpy(ou, &v, 12); }
@@ -42,7 +43,7 @@ static void dedans(void) {
     EC(g_etat_o + 0xa8, float) = 255, EC(g_etat_o + 0xac, float) = 191.25f;
     EC(g_etat_o + 0x5c, int32_t) = 3, EC(g_etat_o + 0x64, int32_t) = 1, EC(g_etat_o + 0x68, int32_t) = 5, EC(g_etat_o + 0x6c, int32_t) = 47;
     EC(g_etat_o + 0x98, float) = 90, EC(g_etat_o + 0x1f0, float) = 60, EC(g_etat_o + 0x1f4, float) = 60;
-    g_vitesse = 0;
+    g_vitesse = 0, g_copie.cam = 0, g_ecart_modele = v3(0, 0, 0);
     g_q_vaisseau = g_q_camera = (Q4){0, 0, 0, 1};
     // la caméra
     g_ent_modele = nouvelle_entite(v3(0, 0, 0)), g_ent_lentille = nouvelle_entite(v3(0, 0, 0));
@@ -77,26 +78,27 @@ static void original_vol_cockpit(SarCpu *c) {
     original_vol(c);
     if (g_pause) return;
     g_pose[g_ent_modele].q = g_q_vaisseau, g_pose[g_ent_lentille].q = g_q_camera;
-    memcpy(g_cam_o + 0x18c, &g_q_camera, 16);
     poser_v(g_lentille_o + 0x74, q_tourner(g_q_vaisseau, v3(-45.5f, 0, 10)));
-    poser_v(g_cam_o + 0xa8, g_pose[g_ent_vaisseau].p);
+    g_copie.cam = adr(g_cam_o), g_copie.q = g_q_camera, g_copie.o = g_pose[g_ent_vaisseau].p;
     g_pose[g_ent_modele].p = plus(g_pose[g_ent_vaisseau].p, q_tourner(g_q_vaisseau, v3(-49.638206f, 0, -7.5805998f)));
+    g_pose[g_ent_modele].p = plus(g_pose[g_ent_modele].p, g_ecart_modele);
     g_cam_o[0xe9] = EC(g_etat_o + 0x7c, int32_t) == 1;   // pour la prochaine
 }
 static void original_choix(SarCpu *c) {
     (void)c;
     if (g_pause) return;
-    const int vu = EC(g_etat_o + 0x7c, int32_t) == 1 && EC(g_etat_o + 0x38, int32_t) == 3 && !(g_etat_o[0xdf] & 1);
+    const int e = EC(g_etat_o + 0x38, int32_t), vu = EC(g_etat_o + 0x7c, int32_t) == 1 && e != 4 && e != 6 && e != 10 && e != 12 && !(g_etat_o[0xdf] & 1);
     VOIR(!(g_corps_o[0x54] && g_verriere_o[0x54]), "le jeu retrouve les deux modèles visibles");
     g_verriere_o[0x54] = (uint8_t)vu, g_corps_o[0x54] = (uint8_t)!vu;
 }
+static void voler_cockpit(void) { appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol_cockpit), valider(); }
 static void original_lentille(SarCpu *c) { (void)c; g_lentille_ns++; }
 static void etapes_cockpit(int n, Mains m) {
     for (int k = 0; k < n; k++) {
         SarPad p = {.size = sizeof p, .buttons = m.boutons, .rx = m.rx, .ry = m.ry};
         g_filtre(&p, NULL);
         g_physique_prete = 0, EC(g_appli + 0x9f0, uint64_t) = 0;
-        appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol_cockpit);
+        voler_cockpit();
         appeler(F_RETICULE, g_reticule_o, 0, NULL);
         appeler(F_MODELES, g_choix_o, 0, original_choix);
         appeler(F_LAMPES, g_verriere_o, 0, NULL), appeler(F_CORPS, g_corps_o, 0, NULL);
@@ -168,7 +170,7 @@ static void essai_valeurs(void) {
     EC(g_equipe_o + 0x3c, int32_t) = -1, EC(EC(EC(g_equipe_o + 0x98, uint64_t), uint64_t) + 0x40, int32_t) = 199;
     passer(200, kRien);
     i = instruments();
-    VOIR(!i.equipier[0].la && !i.equipier[1].la && i.equipier[2].la, "Falco ailleurs, Slippy abattu");
+    VOIR(i.equipier[0].la == 0 && i.equipier[0].vie == 1 && i.equipier[1].la < 0 && i.equipier[2].la == 1, "Falco ailleurs, Slippy abattu");
     // un message de l'équipe : l'écran du milieu s'efface
     VOIR(!i.radio, "pas de message");
     g_radio_o[0x173] = 1;
@@ -190,11 +192,73 @@ static void essai_valeurs(void) {
     g_pause = 0;
 }
 
+static uint8_t *loup(V3 p) {   // un as de Star Wolf
+    static const uint32_t peres[] = {0x870ae048, 0x8bea816f};
+    uint8_t *o = composant(nouvelle_entite(p), type_de(0xc88328b9, "enemy_star_wolf", 2, peres));
+    EC(o + 0x3c, int32_t) = 2, o[0xf4] = 1, EC(o + 0x344, int32_t) = 5, EC(o + 0x348, int32_t) = 100;
+    EC(o + 0x84, float) = -p.x, EC(o + 0x88, float) = -p.y, EC(o + 0x8c, float) = p.z, EC(o + 0xac, float) = 1, EC(o + 0xa0, float) = 1;
+    return o;
+}
+// Ce qui se perdait d'une étape ou d'une cible à l'autre
+static void essai_memoire(void) {
+    // la surchauffe, vue du dehors un moment
+    dedans();
+    g_etat_o[0xd3] = 1, EC(g_etat_o + 0xa0, float) = 90;
+    passer(60, kRien);
+    VOIR(instruments().surchauffe, "vidée");
+    EC(g_etat_o + 0x7c, int32_t) = 0;
+    passer(700, kRien);
+    EC(g_etat_o + 0x7c, int32_t) = 1, EC(g_etat_o + 0xa0, float) = 60;
+    passer(60, kRien);
+    VOIR(neufs() && instruments().surchauffe, "de retour : toujours en surchauffe");
+    g_etat_o[0xd3] = 0, EC(g_etat_o + 0xa0, float) = 0, EC(g_etat_o + 0x7c, int32_t) = 0;
+    passer(500, kRien);
+    g_etat_o[0xd3] = 1, EC(g_etat_o + 0xa0, float) = 90;
+    passer(100, kRien);
+    EC(g_etat_o + 0xa0, float) = 50, EC(g_etat_o + 0x7c, int32_t) = 1;
+    passer(100, kRien);
+    VOIR(neufs() && instruments().surchauffe && instruments().energie > 0.3f, "vidée pendant qu'il était vu du dehors");
+    // le plein de vie d'un ennemi touché, puis lâché, puis repris
+    dedans();
+    regler(R_SUIVI, 0);
+    uint8_t *o = loup(v3(3000, 0, 0));
+    passer(200, kTenu);
+    const float plein = instruments().vie;
+    EC(o + 0x348, int32_t) = 40;
+    passer(100, kTenu);
+    VOIR(plein == 1 && fabsf(instruments().vie - 0.4f) < 0.01f, "touché : %f, %f", plein, instruments().vie);
+    passer(300, kRien);
+    VOIR(!instruments().verrou && instruments().vie < 0, "lâché");
+    passer(300, kTenu);
+    VOIR(instruments().verrou && fabsf(instruments().vie - 0.4f) < 0.01f, "repris : toujours touché, %f", instruments().vie);
+    // l'axe du réticule, sans cible : le radar tourne avec le vaisseau
+    dedans();
+    motif(v3(3000, 0, 0), 1, 1);
+    passer(200, kTenu);
+    passer(100, kRien);
+    EC(g_vaisseau_o + 0x1b0, float) = 90, placer_reticule();   // le nez à gauche : +y
+    passer(200, kRien);
+    Vise s;
+    LIRE(s, g_vise);
+    const Instruments i = instruments();
+    const V3 d = ligne_du_vaisseau();
+    VOIR(norme(moins(s.axe, d)) < 0.05f && d.y > 0.7f, "l'axe : (%f, %f, %f)", s.axe.x, s.axe.y, s.axe.z);
+    VOIR(i.nechos == 1 && i.echo[0].x > 0.2f, "l'ennemi est passé à droite : %d, %f", i.nechos, i.nechos ? i.echo[0].x : 0);
+    dedans();
+    o = loup(v3(3000, 0, 0));
+    passer(200, kRien);
+    VOIR(instruments().nechos == 1 && instruments().echo[0].genre == E_ENNEMI, "Star Wolf est là : %d", instruments().nechos);
+    o[0x51d] = 1;
+    passer(200, kRien);
+    VOIR(instruments().nechos == 0, "Star Wolf attend hors scène");
+}
+
 // Quand voit-on par la verrière ? Et les panneaux du jeu, cachés alors, rendus ensuite
 static void essai_regle(void) {
     dedans();
     passer(100, kRien);
     VOIR(neufs() && g_panneau[6] == 0 && g_panneau[8] == 0 && g_panneau[0] == -1, "les ailes et la carte du jeu s'effacent : %d %d %d", g_panneau[0], g_panneau[6], g_panneau[8]);
+    passer(1000, kRien);
     const int n = g_demandes;
     passer(2100, kRien);
     VOIR(g_demandes - n >= 6 && g_demandes - n <= 12, "redit deux fois par seconde : %d", g_demandes - n);
@@ -209,16 +273,25 @@ static void essai_regle(void) {
     VOIR(g_panneau[6] == 0 && g_panneau[8] == 0, "une pause ne les rend pas");
     g_pause = 0;
     passer(100, kRien);
+    // Les panneaux reviennent, sauf là où c'est le jeu qui les cache : une caméra forcée, ses jauges cachées, une cinématique
     struct { uint8_t *ou; uint8_t v, avant; const char *quoi; } cas[] = {{g_etat_o + 0x7c, 0, 1, "la vue de l'extérieur"}, {g_etat_o + 0xdf, 1, 0, "une caméra forcée"}, {g_cam_o + 0xec, 1, 0, "une caméra dirigée"},
                                                                        {g_vaisseau_o + 0x218, 1, 0, "les jauges cachées"}, {g_etat_o + 0x38, 7, 3, "une cinématique"}};
     for (int k = 0; k < 5; k++) {
         *cas[k].ou = cas[k].v;
         passer(500, kRien);
-        VOIR(!neufs() && g_panneau[6] == 1 && g_panneau[8] == 1, "%s : dehors", cas[k].quoi);
+        const int rendus = k == 0 || k == 2;
+        VOIR(!neufs() && g_panneau[6] == rendus && g_panneau[8] == rendus && !atomic_load(&g_vifs), "%s : dehors (%d %d)", cas[k].quoi, g_panneau[6], g_panneau[8]);
         *cas[k].ou = cas[k].avant;
         passer(100, kRien);
         VOIR(neufs() && g_panneau[6] == 0, "%s finie : dedans", cas[k].quoi);
     }
+    g_etat_o[0xdf] = 1;
+    passer(500, kRien);
+    g_etat_o[0xdf] = 0;
+    passer(40, kRien);
+    g_panneau[6] = g_panneau[8] = 1;   // le jeu les remontre tous en rendant sa caméra
+    passer(120, kRien);
+    VOIR(g_panneau[6] == 0 && g_panneau[8] == 0, "recachés aussitôt");
     g_etat_o[0x209] = 1;
     passer(500, kRien);
     VOIR(neufs(), "un demi-tour, la caméra tourne : toujours dedans");
@@ -231,6 +304,24 @@ static void essai_regle(void) {
     regler(R_COCKPIT, 0);
     passer(100, kRien);
     VOIR(neufs() && g_panneau[6] == 1 && g_panneau[8] == 1, "le viseur seul ne cache rien");
+    // coupé pendant une caméra que le niveau dirige : les panneaux reviennent quand même
+    regler(R_COCKPIT, 1);
+    passer(100, kRien);
+    g_etat_o[0xdf] = 1;
+    passer(500, kRien);
+    VOIR(g_panneau[6] == 0, "une caméra forcée : cachés");
+    regler(R_COCKPIT, 0);
+    passer(100, kRien);
+    VOIR(g_panneau[6] == 1 && g_panneau[8] == 1, "coupé : rendus");
+    g_etat_o[0xdf] = 0;
+    regler(R_COCKPIT, 1);
+    passer(100, kRien);
+    EC(g_etat_o + 0x38, int32_t) = 10;   // il ne vole plus vraiment, et on le voit du dehors
+    passer(200, kRien);
+    VOIR(g_panneau[6] == 1 && g_panneau[8] == 1, "un autre état : rendus");
+    EC(g_etat_o + 0x38, int32_t) = 3;
+    regler(R_COCKPIT, 0);
+    passer(100, kRien);
     // un autre véhicule n'a pas de cockpit
     EC(EC(g_etat_o, uint64_t) + 0x30, uint32_t) = 0x1234;
     passer(500, kRien);
@@ -267,19 +358,29 @@ static void essai_place(void) {
         const float x = 1720 + l.y / -l.x * 720 / tanf(22.5f / DEG), y = 720 - l.z / -l.x * 720 / tanf(22.5f / DEG);
         VOIR(fabsf(x - s[0]) < 1.5f && fabsf(y - s[1]) < 1.5f, "(%f, %f) au lieu de (%f, %f)", s[0], s[1], x, y);
     }
+    // avant que la caméra se dessine, ce que le script vient d'écrire suffit : pas ce que l'étape d'avant en a laissé
+    g_vitesse = 9000, g_q_vaisseau = q_autour(v3(0, 0, 1), 40), g_q_camera = q_autour(v3(0, 0, 1), 37);
+    voler_cockpit();
+    VOIR(q_ecart(g_poses[2].q, q_autour(v3(0, 0, 1), 3)) < 0.05f && g_navire.camera, "la place d'après le script : %f degrés", q_ecart(g_poses[2].q, (Q4){0, 0, 0, 1}));
+    VOIR(g_tonneau.ns == g_ns && norme(g_tonneau.e) < 0.02f, "l'œil est là où est le vaisseau : à %f", norme(g_tonneau.e));
+    g_ecart_modele = v3(0, 1, -2), g_ns += 16666667;
+    voler_cockpit();
+    VOIR(fabsf(norme(g_tonneau.e) - sqrtf(5)) < 0.02f, "et l'écart d'un tonneau : %f", norme(g_tonneau.e));
+    g_vitesse = 0, g_ecart_modele = v3(0, 0, 0), g_ns += 16666667;
     // une secousse penche la caméra après le script : sa place exacte l'emporte
     g_q_vaisseau = g_q_camera = (Q4){0, 0, 0, 1};
     etapes_cockpit(2, kRien);
     const Q4 secousse = q_autour(v3(1, 0, 0), 2);
-    appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol_cockpit);
-    g_pose[g_ent_lentille].q = secousse;
+    voler_cockpit();
+    g_pose[g_ent_lentille].q = secousse, g_pose[g_ent_lentille].p = plus(g_copie.o, v3(0, 0.5f, -1));
     appeler(F_CAMERA, g_lentille_o, 0, original_lentille);
     VOIR(q_ecart(g_poses[2].q, q_inverse(secousse)) < 0.05f, "une secousse se voit : %f", q_ecart(g_poses[2].q, (Q4){0, 0, 0, 1}));
+    VOIR(norme(moins(g_poses[2].o, v3(0, 0.5f, -1))) < 1e-3f, "et déplace l'œil : (%f, %f, %f)", g_poses[2].o.x, g_poses[2].o.y, g_poses[2].o.z);
     g_ns += 16666667;
     // une autre caméra, ou un œil qui n'est pas à sa place : rien n'est pris
     uint8_t *autre = composant(nouvelle_entite(v3(0, 0, 0)), type_de(0x10ca1, "local_projection_camera", 0, NULL));
     autre[0x60] = autre[0x70] = 1, EC(autre + 0x44, float) = 30, poser_v(autre + 0x74, v3(-45.5f, 0, 10));
-    appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol_cockpit);
+    voler_cockpit();
     appeler(F_CAMERA, autre, 0, original_lentille);
     VOIR(g_poses[2].champ == 45 && g_navire.camera, "une autre caméra");
     poser_v(g_lentille_o + 0x74, v3(-300, 0, 50)), EC(g_lentille_o + 0x44, float) = 60;
@@ -310,10 +411,11 @@ static void essai_entre_deux(void) {   // ce qui est montré entre les étapes
     const Q4 un = {0, 0, 0, 1}, a = q_autour(v3(1, 0, 0), 2), b = q_autour(v3(1, 0, 0), 6);
     const Pose_vue p[3] = {{t - 2 * pas, un, 45, 1}, {t - pas, a, 45, 1}, {t, b, 45, 1}};
     Q4 q = un;
+    V3 o;
     float champ = 0, avant = -1;
     for (int k = 0; k <= 60; k++) {   // de la dernière étape à deux pas plus tard : de p[0] à p[2], sans à-coup
         const uint64_t ns = t + (uint64_t)k * pas / 30 - pas + (uint64_t)g_retard_image;
-        VOIR(pose_lire(p, ns, &q, &champ) && champ == 45, "montrée");
+        VOIR(pose_lire(p, ns, &q, &champ, &o) && champ == 45, "montrée");
         const float d = q_ecart(q, un);
         VOIR(d >= avant - 0.02f && d - avant < 1.2f + (avant < 0 ? 2 : 0), "de %f à %f degrés", avant, d);
         if (k == 30) VOIR(fabsf(d - 2) < 0.05f, "au milieu, l'avant-dernière : %f", d);
@@ -321,16 +423,18 @@ static void essai_entre_deux(void) {   // ce qui est montré entre les étapes
     }
     VOIR(fabsf(avant - 6) < 0.05f, "à la fin, la dernière : %f", avant);
     Pose_vue s[3];
+    memcpy(s, p, sizeof s), s[2].o = v3(0, 0, 2);
+    VOIR(pose_lire(s, t + (uint64_t)g_retard_image + pas / 2, &q, &champ, &o) && fabsf(o.z - 1) < 0.05f, "une secousse s'installe : %f", o.z);
     memcpy(s, p, sizeof s), s[2].dedans = 0;
-    VOIR(!pose_lire(s, t + (uint64_t)g_retard_image + pas / 2, &q, &champ), "il sort : rien");
+    VOIR(!pose_lire(s, t + (uint64_t)g_retard_image + pas / 2, &q, &champ, &o), "il sort : rien");
     memcpy(s, p, sizeof s), s[0].dedans = s[1].dedans = 0;
-    VOIR(pose_lire(s, t + (uint64_t)g_retard_image + pas / 2, &q, &champ) && q_ecart(q, b) < 0.01f, "il entre : la nouvelle place, sans glisser");
-    VOIR(!pose_lire(s, t + (uint64_t)g_retard_image - pas / 2, &q, &champ), "pas avant");
-    VOIR(!pose_lire(p, t + 400000000u, &q, &champ), "vieux : rien");
+    VOIR(pose_lire(s, t + (uint64_t)g_retard_image + pas / 2, &q, &champ, &o) && q_ecart(q, b) < 0.01f, "il entre : la nouvelle place, sans glisser");
+    VOIR(!pose_lire(s, t + (uint64_t)g_retard_image - pas / 2, &q, &champ, &o), "pas avant");
+    VOIR(!pose_lire(p, t + 400000000u, &q, &champ, &o), "vieux : rien");
     memset(s, 0, sizeof s), s[2] = p[2];
-    VOIR(!pose_lire(s, t, &q, &champ), "une seule étape connue : pas encore");
+    VOIR(!pose_lire(s, t, &q, &champ, &o), "une seule étape connue : pas encore");
     memcpy(s, p, sizeof s), s[1].ns = t - 400000000u;
-    VOIR(pose_lire(s, t, &q, &champ) && q_ecart(q, a) < 0.01f, "un à-coup du jeu : l'avant-dernière");
+    VOIR(pose_lire(s, t, &q, &champ, &o) && q_ecart(q, a) < 0.01f, "un à-coup du jeu : l'avant-dernière");
 }
 
 static int lumiere_dite(const uint8_t *modele, const char *mot, float x, float y) {
@@ -368,18 +472,18 @@ static void essai_modeles(void) {
     VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.7f) < 1e-5f && lumieres_n(g_corps_o) == 18 && lumiere_dite(g_corps_o, "veh_cin_arwing_glass opacity", 0, 0), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
     g_pause = 1;
     etapes_cockpit(10, kRien);
-    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54], "en pause aussi");
+    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f, "en pause aussi");
     g_pause = 0;
     // en tonneau, l'axe est sous le vaisseau : son modèle s'écarte de l'œil, le pivot le ramène
     etapes_cockpit(1, kRien);
     g_q_vaisseau = q_autour(v3(1, 0, 0), 90);
-    appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol_cockpit);
     const V3 ecart = moins(v3(0, 0, -3), q_tourner(q_autour(v3(1, 0, 0), 90), v3(0, 0, -3)));
-    g_pose[g_ent_modele].p = plus(g_pose[g_ent_modele].p, ecart);
+    g_ecart_modele = ecart;
+    voler_cockpit();
     appeler(F_MODELES, g_choix_o, 0, original_choix);
     const V3 rendu = plus(q_tourner(g_q_vaisseau, moins(pivot_de(g_corps_o), v3(1, 0, 2.7f))), ecart);
     VOIR(norme(rendu) < 0.01f, "en tonneau, il reste autour de l'œil : à %f", norme(rendu));
-    g_q_vaisseau = (Q4){0, 0, 0, 1};
+    g_q_vaisseau = (Q4){0, 0, 0, 1}, g_ecart_modele = v3(0, 0, 0);
     etapes_cockpit(2, kRien);
     // dehors : tout est rendu
     EC(g_etat_o + 0x7c, int32_t) = 0;
@@ -400,6 +504,43 @@ static void essai_modeles(void) {
     regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
     VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2 && fabsf(pivot_de(g_corps_o).z - 1.8f) < 0.01f, "l'intérieur seul : %d", lumieres_n(g_corps_o));
+    // seul lui aussi, il suit l'œil en tonneau
+    g_q_vaisseau = q_autour(v3(1, 0, 0), 90), g_ecart_modele = ecart;
+    etapes_cockpit(1, kRien);
+    const V3 seul = plus(q_tourner(g_q_vaisseau, moins(pivot_de(g_corps_o), v3(1, 0, 1.8f))), ecart);
+    VOIR(norme(seul) < 0.01f, "l'intérieur seul, en tonneau : à %f", norme(seul));
+    g_q_vaisseau = (Q4){0, 0, 0, 1}, g_ecart_modele = v3(0, 0, 0);
+    // ses écrans s'éteignent avec les nôtres, et se rallument quand on les coupe ; de même s'ils ne se montrent pas (jauges cachées)
+    regler(R_COCKPIT, 1);
+    etapes_cockpit(3, kRien);
+    VOIR(lumieres_n(g_corps_o) == 18, "écrans éteints : %d", lumieres_n(g_corps_o));
+    regler(R_COCKPIT, 0);
+    etapes_cockpit(2, kRien);
+    VOIR(lumieres_n(g_corps_o) == 2, "écrans rallumés : %d", lumieres_n(g_corps_o));
+    regler(R_COCKPIT, 1);
+    etapes_cockpit(3, kRien);
+    g_vaisseau_o[0x218] = 1;
+    etapes_cockpit(3, kRien);
+    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2, "jauges cachées : les écrans du jeu, %d", lumieres_n(g_corps_o));
+    g_vaisseau_o[0x218] = 0;
+    // un état où le joueur ne vole plus, mais où le jeu montre encore son cockpit : les écrans du jeu
+    EC(g_etat_o + 0x38, int32_t) = 8;
+    etapes_cockpit(3, kRien);
+    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2, "plus en vol : les écrans du jeu, %d", lumieres_n(g_corps_o));
+    EC(g_etat_o + 0x38, int32_t) = 3;
+    // une cinématique prend le vaisseau et le montre, ou le cache, elle-même : sans le script du jeu, donc sans nous
+    for (int cas = 0; cas < 4; cas++) {
+        etapes_cockpit(3, kRien);
+        VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d], "dedans");
+        if (cas == 1) EC(g_etat_o + 0x38, int32_t) = 7;
+        else if (!cas) EC(g_etat_o + 0x7c, int32_t) = 0;
+        g_corps_o[0x54] = cas != 3, g_verriere_o[0x54] = 0;
+        for (int k = 0; k < 3; k++) appeler(F_MODELES, g_choix_o, 0, NULL);   // l'original ne choisit rien
+        VOIR(g_corps_o[0x54] == (cas != 3) && !g_verriere_o[0x54] && !g_corps_o[0x5d] && norme(pivot_de(g_corps_o)) == 0, "cinématique %d : le vaisseau se voit, à sa place : %d %d", cas, g_corps_o[0x54], g_verriere_o[0x54]);
+        EC(g_etat_o + 0x38, int32_t) = 3, EC(g_etat_o + 0x7c, int32_t) = 1;
+    }
+    regler(R_COCKPIT, 0);
+    etapes_cockpit(3, kRien);
     // un équipier a le même script : jamais vu de l'intérieur, jamais touché
     uint8_t *corps = composant(g_ent_vaisseau, type_de(0xa4714d, "arwing_model", 0, NULL)), *verriere = composant(g_ent_vaisseau, type_de(0xc0c4b17, "arwing_relative_cockpit", 0, NULL));
     uint8_t *choix_ = simple(0xc401, "arwing_reflect_cockpit"), *deux[2] = {corps, verriere};
@@ -409,6 +550,10 @@ static void essai_modeles(void) {
         etapes_cockpit(1, kRien);
         appeler(F_MODELES, choix_, 0, NULL), appeler(F_CORPS, corps, 0, NULL), appeler(F_LAMPES, verriere, 0, NULL);
     }
+    corps[0x54] = 0, verriere[0x54] = 1;   // un second joueur, vu lui aussi de l'intérieur : pas davantage
+    appeler(F_MODELES, choix_, 0, NULL);
+    VOIR(!corps[0x54] && verriere[0x54] && !corps[0x5d] && g_corps_o[0x54], "le vaisseau d'un autre joueur");
+    corps[0x54] = 1, verriere[0x54] = 0;
     VOIR(corps[0x54] && !verriere[0x54] && !corps[0x5d] && !lumieres_n(corps) && !lumieres_n(verriere) && g_corps_o[0x54] && g_corps_o[0x5d], "un équipier est laissé tranquille");
     // une liste incomplète
     EC(g_choix_o + 0xc00 + 0x18 + 8, int32_t) = 1;
@@ -553,6 +698,7 @@ static void essai_bruit_cockpit(void) {
 }
 
 int main(void) {
+    g_suivre = 0;   // comme il est construit pour jouer
     g_mem = mmap(NULL, MAIN_TAILLE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     g_ents = calloc(NB, 0xb8), g_comps = calloc(NB, 0x58), g_liens = calloc(NB, 16), g_moteur = calloc(1, 0x200), g_appli = calloc(1, 0x2000), g_vm = calloc(1, 0x100);
     for (int f = 0; f < F_NB; f++) memcpy(g_mem + kFonctions[f].adresse, kFonctions[f].debut, 16);
@@ -572,6 +718,7 @@ int main(void) {
     VOIR(g_modeles_surs && g_panneaux_surs, "les fonctions du cockpit : %d %d", g_modeles_surs, g_panneaux_surs);
 
     essai_valeurs();
+    essai_memoire();
     essai_regle();
     essai_place(), essai_entre_deux();
     essai_modeles();

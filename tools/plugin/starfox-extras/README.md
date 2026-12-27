@@ -18,9 +18,9 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
-| Cockpit view: live screens | In the game's view from the pilot's seat (press minus while flying the Arwing), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, laser, bombs, gold rings, kills. Middle: the target or slow motion. Right: a radar, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
-| Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield and boost bars go too, in this view only | raised; no |
-| Targeting array | In the cockpit view, a pane of glass beside the reticle shows the locked target as it turns, its distance, its health and the part you aim at | off |
+| Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
+| Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield, boost, ring and bomb gauges go too, in this view only. High can cover the foot of a boss's health bar | raised; no |
+| Targeting array | In the cockpit view, a pane of glass beside the reticle shows the locked target as it turns, its distance, the part you aim at, and the health of bosses and aces. It needs the target lock, so it does nothing with the mouse controls | off |
 | Detailed interior (test) | The interior made for the cutscenes, in place of the simple one | off |
 | Button icons | The buttons named in the game's texts look like those of the controller you hold: PlayStation, Xbox or Nintendo Switch, with your remapping. Or always one of the three, or the game's own icons whatever your mapping | match my controller |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
@@ -102,8 +102,9 @@ The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h`
 - the values are read from the ship's own state 60 times a second, the radar and the wingmen 10 times. The radar shows what the
   target lock can see: enemies, bosses, friends, items, and the border of an open area. The outline of a target is made of its collision boxes.
 - when a teammate talks, the game shows it where the middle screen is: that screen fades out meanwhile.
-- nothing changes for the wingmen, the other vehicles or the view from outside. When the view ends, or the option is turned
-  off, the mod gives the models, their lights and the gauges back as they were.
+- nothing changes for the wingmen, the other vehicles, the view from outside, or while someone else flies too. When the view
+  ends, or the option is turned off, the mod gives the models, their lights and the gauges back as they were. During a cutscene
+  or a camera shot the game hides its own gauges, so the mod waits for the end of it.
 - the detailed interior is part of the ship's own model. The mod shows that model in place of the cockpit, a little higher, and
   makes its door and windows clear. It is placed in the world, not around the camera, so far from the middle of a long level its
   edges may shimmer: hence a test.
@@ -123,7 +124,8 @@ settings pages that show a whole Switch controller stay as they are.
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
 option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills, targets, shots and the reticle's position to the log. `RECOMP_EXTRAS_COCKPIT` leaves parts of the cockpit view out, for tests: 1 the game's gauges,
-2 the dark screens, 4 the camera's exact place; add them up for several.
+2 the dark screens, 4 the camera's exact place; add them up for several. `RECOMP_EXTRAS_SET="20:cockpit_height=2,35:cockpit_height=1"`
+changes options that many seconds after the start, without saving them, to compare them in one test flight.
 
 The hidden menu's "Hangar" button stays hidden: it loads a level that isn't in the game, and never ends.
 

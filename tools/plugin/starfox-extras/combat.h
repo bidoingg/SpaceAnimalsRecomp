@@ -21,6 +21,7 @@ typedef struct {        // publié par le réticule du joueur
     uint64_t depuis;    // et depuis quand (ns)
     int seul;           // prise par le mod de lui-même (mode automatique, bouton relâché)
     int atteint;        // un tir parti maintenant l'atteindrait
+    int permis;         // la visée est allumée, et peut servir là, maintenant
     Verrou v;
     Voie voie;          // vers la cible, ou à côté de ce qui gêne
     V3 axe;             // la ligne du réticule
@@ -89,8 +90,17 @@ static uint32_t empreinte(Cle k) {
     return h ? h : 1;
 }
 
+#define TYPE_CAMERA 0x80297e8bu    // arwing_player_camera
+static int est_type(uint64_t o, uint32_t nom) { return o && lire_u(lire64(o) + 0x30) == nom; }
+// Vue de l'intérieur, l'image penche avec le vaisseau : la rotation de l'œil du pilote ; 0 : la vue est dehors, ou un autre véhicule
+static int oeil_pilote(SarCpu *c, uint64_t vm, uint64_t vaisseau, Q4 *q) {
+    const uint64_t cam = vaisseau ? objet_lie(c, vm, vaisseau, 0x130, NULL) : 0;
+    if (!est_type(cam, TYPE_CAMERA) || !(lire_o(cam + 0xe9) & 1)) return 0;
+    memcpy(q, sar_guest_ptr(cam + 0x18c), sizeof *q);
+    return fabsf(q->x * q->x + q->y * q->y + q->z * q->z + q->w * q->w - 1) < 0.02f;
+}
 // Où montrer la cible : son point visé et sa taille à l'écran, ou de quel côté elle est.
-static Endroit montrer(SarCpu *c, uint64_t vm, const Verrou *v, const Axe *a) {
+static Endroit montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Verrou *v, const Axe *a) {
     Endroit e = {.qui = empreinte(v->cle)};
     float p[3], q[3];
     const V3 d = unitaire(moins(v->p, a->o)), cote = unitaire(vectoriel(d, v3(0, 0, 1)));
@@ -101,7 +111,13 @@ static Endroit montrer(SarCpu *c, uint64_t vm, const Verrou *v, const Axe *a) {
         const float dx = (q[0] - p[0]) * (float)atomic_load(&g_rapport) / 1000.0f, dy = q[1] - p[1];
         e.x = p[0], e.y = p[1], e.r = ok ? sqrtf(dx * dx + dy * dy) : 0.1f;
     } else {
-        const float dl = -replier(lacet_de(d) - lacet_de(a->d)), dt = tangage_de(a->d) - tangage_de(d), n = sqrtf(dl * dl + dt * dt);
+        Q4 q0;
+        float dl = -replier(lacet_de(d) - lacet_de(a->d)), dt = tangage_de(a->d) - tangage_de(d);
+        if (oeil_pilote(c, vm, vaisseau, &q0)) {   // l'avant est -x, la droite +y, le haut +z
+            const V3 vu = q_tourner((Q4){-q0.x, -q0.y, -q0.z, q0.w}, d);
+            dl = vu.y * DEG, dt = -vu.z * DEG;
+        }
+        const float n = sqrtf(dl * dl + dt * dt);
         e.ax = n > 0.01f ? dl / n : 0, e.ay = n > 0.01f ? dt / n : 1;
     }
     return e;
@@ -132,9 +148,11 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
     }
     const Endroit r = {.x = ecran ? ecran[0] : 0, .y = ecran ? ecran[1] : 0, .dedans = ecran != NULL, .qui = 1};
     suite_ajouter(&s.reticule, ns, &r);
+    s.axe = unitaire(moins(loin, pres));   // toujours : le radar du cockpit s'oriente dessus
 
     const int mode = reglage(R_VERROU), tenu = atomic_load(&g_verrou_tenu), geste = atomic_exchange(&g_geste, 0);
     const int permis = g_vise_sure && mode && !a_la_souris() && !a_plusieurs(ns / 1000000u);
+    s.permis = permis;
     const int voulu = permis && (mode == 1 ? tenu : mode == 2 ? atomic_load(&g_verrou_mis) : 1);
     const int seul = mode == 3 && !tenu;
     const Verrou etait = v;
@@ -184,7 +202,7 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
             api->log("check target life: part %d, %d -> %d%s", v.cle.partie, etait.vie, v.vie, v.ferme ? ", closed" : v.bombe ? ", bombs only" : "");
         const int cherche = voulu && !v.actif;
         if (cherche && !s.cherche) s.depuis = ns;
-        s.v = v, s.cherche = cherche, s.seul = seul, s.axe = a.d;
+        s.v = v, s.cherche = cherche, s.seul = seul;
         s.atteint = v.actif && !v.ferme && !v.bombe && !v.cachee && v.dist - v.rayon < portee_laser(&w) && v.angle <= (float)reglage(R_FLECHIR) + 1;
         if (!v.actif || seul || !n || fait != V_RIEN) ecart = (Ecart){0};
         const int tenue = v.actif && !seul;
@@ -196,7 +214,7 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         } else if (!SUIVRE || !tenue || (!n && !v.perdu)) s.voie = (Voie){0};
         else chercher_voie(c, vm, armes, &a, &v, vitesse, w.genre != LANDMASTER, w.genre != LANDMASTER && reglage(R_FLECHIR) >= 8 ? &ecart : NULL, &s.voie);
         if (v.actif) {
-            const Endroit e = montrer(c, vm, &v, &a);
+            const Endroit e = montrer(c, vm, vaisseau, &v, &a);
             suite_ajouter(&s.cible, ns, &e);
         }
         if (v.actif && !seul && (fait == V_PRIS || (fait == V_RIEN && seul_avant))) sonner(SON_VERROU);
@@ -398,7 +416,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         }
     }
 }
-static int cockpit_voulu(void);   // cockpit.h : ce que montre la vue intérieure, et où
+static int cockpit_suivi(void);   // cockpit.h : ce que montre la vue intérieure, et où
 static int cockpit_dedans(SarCpu *c, uint64_t vm, uint64_t moi);
 static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans);
 // Le vaisseau va lire ses commandes, tourner, avancer et tirer (late_tick de chaque véhicule).
@@ -407,7 +425,7 @@ static void sur_vol(SarCpu *c) {
     uint64_t vm, garde[31];
     const uint64_t moi = instance(c->x[0], &vm);
     memcpy(garde, c->x, sizeof garde);
-    const int cockpit = moi && genre == ARWING && cockpit_voulu();
+    const int cockpit = moi && genre == ARWING && cockpit_suivi();
     if (moi && (reglage(R_VERROU) || cockpit || atomic_load(&g_a_rendre))) avant_vol(c, vm, moi, genre);
     const int dedans = cockpit && cockpit_dedans(c, vm, moi);
     memcpy(c->x, garde, sizeof garde);
