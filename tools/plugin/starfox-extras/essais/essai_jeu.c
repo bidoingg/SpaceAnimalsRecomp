@@ -1179,16 +1179,19 @@ static void essai_aide(void) {
         if (cas == ROCHE) {   // posée devant lui, sur la ligne
             const V3 s = g_pose[g_ent_vaisseau].p;
             const Pose *p = &g_pose[entite_n(EC(fiche(a) + 8, uint64_t))];
-            un_rocher(plus(s, fois(moins(p->p, s), 0.22f)), 90, v3(0, 0, 0));
+            if (tourelle) un_rocher(plus(s, fois(moins(p->p, s), 0.09f)), 60, v3(0, 0, 0));   // lui va lentement et regarde moins loin
+            else un_rocher(plus(s, fois(moins(p->p, s), 0.22f)), 90, v3(0, 0, 0));
             passer(200, (Mains){.boutons = b});
         }
-        float plus_ = 0;
+        float plus_ = 0, tourne = 0;
         for (int t = 0; t < 14; t++) {
             passer(34, (Mains){.boutons = b, .lx = cas == REPOS ? 0 : cas == AILLEURS ? 16000 * cote : -16000 * cote});
             plus_ = fmaxf(plus_, ajoute());
+            if (tourelle && g_tourelle.ns) tourne = fmaxf(tourne, fabsf(g_tourelle.x - EC(g_entree_o + 0x118, float)));
         }
+        if (tourelle) VOIR(cas == VERS || cas == ROCHE ? tourne > 0.1f : tourne < 0.001f, "aide, %s : la tourelle change de %f", noms[cas], tourne);
         if (cas == VERS) VOIR(plus_ > 0.1f, "aide, véhicule %d, %s : le stick ne change pas (%f)", i % 3, noms[cas], plus_);
-        else if (cas != ROCHE || !tourelle) VOIR(plus_ < 0.001f, "aide, véhicule %d, %s : le stick change de %f", i % 3, noms[cas], plus_);
+        else VOIR(plus_ < 0.001f, "aide, véhicule %d, %s : le stick change de %f", i % 3, noms[cas], plus_);
         if (cas == INTERIEUR) EC(g_etat_o + 0x7c, int32_t) = 0;
     }
     // Le bouton relâché, ou la vue qui change : le stick redevient le sien, tout de suite ou presque
@@ -1201,6 +1204,31 @@ static void essai_aide(void) {
         passer(i ? 40 : 150, (Mains){.boutons = i ? B(SAR_PAD_ZL) : 0, .lx = -16000});
         VOIR(ajoute() < 0.001f, "aide, %s : encore %f", i ? "vue intérieure" : "relâché", ajoute());
         EC(g_etat_o + 0x7c, int32_t) = 0;
+    }
+    // Le Landmaster roule : le sol, juste sous lui, n'est pas un mur. Un vrai mur en est un, et sa caisse lui est rendue sans à-coup.
+    for (int i = 0; i < 5; i++) {   // 4 : sous un pont
+        scene(400), g_genre = F_VOL_LANDMASTER;
+        const V3 s = g_pose[g_ent_vaisseau].p;
+        motif(v3(5000, 900, 160), 1, 1);
+        if (i < 3) mur(v3(-9000, -9000, s.z - 500), v3(90000, 9000, s.z - (const float[]){5, 20, 60}[i]));
+        if (i == 4) mur(v3(s.x + 600, -9000, s.z + 130), v3(s.x + 900, 9000, s.z + 160));
+        float saut = 0, change = 0, avant = 0;
+        int barre = 0, libre = 0;
+        for (int t = 0; t < 120; t++) {
+            if (i == 3 && t == 60) mur(v3(s.x + 700, -900, -900), v3(s.x + 760, 900, 900));   // à 300 devant lui
+            if (i == 3 && t == 90) g_nmurs = 0;
+            const int n = g_etapes;
+            while (g_etapes == n) passer(1, (Mains){.boutons = B(SAR_PAD_ZL), .lx = -16000});
+            const float a = 60 * (EC(g_entree_o + 0x120, float) / 60 - EC(g_entree_o + 0x118, float));
+            if (t > 30) saut = fmaxf(saut, fabsf(a - avant)), change = fmaxf(change, fabsf(a));
+            avant = a;
+            Vise v;
+            LIRE(v, g_vise);
+            if (t > 30) barre += v.voie.barre > 0, libre += !v.voie.barre;
+        }
+        VOIR(rec_vise() && change > 6, "Landmaster, sol %d : la caisse n'est pas aidée (%f)", i, change);
+        if (i != 3) VOIR(!barre, "Landmaster, sol %d : pris pour un mur, %d fois", i, barre);
+        else VOIR(barre && libre && saut < 9.1f, "Landmaster, un mur devant lui (%d étapes sur %d) : un à-coup de %f", barre, barre + libre, saut);
     }
     // Le joueur des essais dans le jeu (RECOMP_EXTRAS_PLAYER=1), sans et avec l'aide : il vise mieux avec
     double loin[2] = {0};

@@ -322,8 +322,9 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static uint64_t lequel;
     static int32_t lequel_gen;
     static float bouclier;   // (essais) ce qu'il en restait
+    static float caisse;     // 0 à 1 : ce que la caisse du Landmaster reçoit de ce que sa tourelle, elle, a toujours
     if (lequel != fiche || lequel_gen != lire_i(fiche + 0x40))   // un autre vaisseau n'hérite de rien
-        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, aide = (Aide){0}, bouclier = 0;
+        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, aide = (Aide){0}, bouclier = caisse = 0;
     const int arwing = genre == ARWING;   // au-delà de +0x1cb, l'état de chaque véhicule a ses propres champs
     const uint64_t ns = maintenant_ns();
     Vaisseau w = {.ns = ns, .genre = genre, .libre = arwing && lire_i(etat + 0x1cc) == 1, .pos = lire_v(moi + 0x1cc),
@@ -374,10 +375,12 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     float xy[2] = {0};
     int suit = refus ? 0 : SUIVRE == AIDE ? aider(&aide, &e, voulu, ou, force, &xy[0], &xy[1])
                      : suivre(&suivi, &e, voulu, ou, detour && force > 0 ? fmaxf(force, 0.6f) : force, &xy[0], &xy[1]);
-    if (refus) suivi = (Suivi){0}, aide = (Aide){0};
+    if (refus) suivi = (Suivi){0}, aide = (Aide){0}, caisse = 0;
     else if (g_joueur && !suit) xy[0] = e.jx, xy[1] = e.jy, suit = 1;
-    if (suit && !(barre && genre == LANDMASTER)) {
-        const Valeur ajuste = valeur(5, xy, sizeof xy);
+    caisse += borne((float)!barre - caisse, -0.125f, 0.125f);
+    if (suit) {   // vers un mur, la caisse du Landmaster redevient au joueur, sans à-coup
+        const float part = genre == LANDMASTER ? caisse : 1, corps[2] = {e.jx + part * (xy[0] - e.jx), e.jy + part * (xy[1] - e.jy)};
+        const Valeur ajuste = valeur(5, corps, sizeof corps);
         ecrire(c, vm, &commandes, P_STICK_AJUSTE, &ajuste);
     }
     if (genre == LANDMASTER) {

@@ -369,6 +369,61 @@ static void essai_aide(void) {
             VOIR(saut <= 13, "%s, cas %d : un à-coup de %.1f", noms[genre], cas, saut);
             if (cas == 1) VOIR(pres < 2.5f && pres < 0.6f * pres_seul, "%s, il ne se pose pas : à %.1f degrés, sans aide %.1f", noms[genre], pres, pres_seul);
         }
+        // Poussé à côté d'elle, à 60 ou 90 degrés de sa direction : rien. De près non plus, même droit vers elle
+        for (int i = 0; i < 12; i++) {
+            const Nef n = nef(genre);
+            Aide s = {0};
+            const float m = 12.0f * (float)(1 + i % 3), sens = (i / 3 % 2 ? 90 : 60) * (i / 6 ? 1.0f : -1.0f) / DEG;
+            const V3 p = v3(4000, 0, 4000 * tanf((haut + 14) / DEG));
+            for (int k = 0; k < 40; k++) {
+                const Vol e = vol(&n, x = m * sinf(sens), y = -m * cosf(sens));
+                VOIR(!aider(&s, &e, 1, p, 0.6f, &x, &y), "%s, poussé à côté d'elle (%d) : (%f, %f) au lieu de (%f, %f)", noms[genre], i, x, y, e.jx, e.jy);
+            }
+            s = (Aide){0};
+            for (int k = 0; k < 40; k++) {
+                const float loin = g == BLUE_MARINE ? 250 : 450;
+                const Vol e = vol(&n, x = i % 2 ? 30 : -30, y = 0);
+                VOIR(!aider(&s, &e, 1, v3(loin, (i % 2 ? -0.25f : 0.25f) * loin, 0), 0.6f, &x, &y), "%s, de près : %f au lieu de %f", noms[genre], x, e.jx);
+            }
+        }
+        if (g == LANDMASTER) {   // la cible à la hauteur où la tourelle se tient au repos : rien à changer en hauteur
+            Nef n = nef(genre);
+            Aide s = {0};
+            n.tour_t = 5;
+            for (int k = 0; k < 40; k++) {
+                const Vol e = vol(&n, x = -30, y = 0);
+                aider(&s, &e, 1, v3(4000 * cosf(14 / DEG), 4000 * sinf(14 / DEG), 4000 * tanf(5 / DEG)), 0.6f, &x, &y);
+                VOIR(x < -30 && fabsf(y) < 1, "%s, à sa hauteur : (%f, %f)", noms[genre], x, y);
+            }
+        }
+        // Il s'en va d'elle : le vaisseau part comme sans aide. 0 : posé dessus d'une petite poussée, puis à fond vers le haut ;
+        // 1 : de l'autre côté ; 2 : il allait vers elle, a lâché le stick, et elle vient devant lui ; 3 à 5 : elle est devant
+        // lui, il pousse peu, de côté ; 6 : elle est à 45 degrés sur le côté, et il part en diagonale ; 7 : posé dessus en
+        // poussant un peu trop, puis à fond du même côté.
+        for (int cas = 0; cas < 8; cas++) {
+            const float ou = cas < 3 || cas == 7 ? 14 : cas < 6 ? 0 : 45, peu = (const float[]){0.15f, 0.2f, 0.3f}[cas >= 3 && cas < 6 ? cas - 3 : 0], r = 0.7071f;
+            const int avant = cas < 2 ? 180 : cas == 2 ? 38 : cas == 7 ? 120 : 0, duree = cas < 3 ? 15 : cas == 7 ? 40 : cas < 6 ? 90 : 60;
+            const float px = cas == 0 ? 0 : cas == 1 || cas == 2 ? 1 : cas < 6 ? -peu : cas == 7 ? -1 : -r, py = cas == 0 ? -1 : cas == 6 ? -r : 0;
+            V3 fait[2];
+            for (int f = 0; f < 2; f++) {
+                Nef n = nef(genre);
+                Aide s = {0};
+                V3 p = v3(4000 * cosf(ou / DEG), 4000 * sinf(ou / DEG), 4000 * tanf(haut / DEG)), de = n.pos;
+                float mx = 0, my = 0, l = 0, t = 0;
+                for (int k = 0; k < avant + duree; k++) {
+                    const int va = k >= avant;
+                    mx += lisse(g) * ((va ? px : cas == 2 ? (k < 8 ? -1 : 0) : cas == 7 ? (genre == 3 ? (k < 60 ? -0.21f : -0.084f) : g == LANDMASTER ? -0.4f : -0.5f) : k < 60 ? -0.21f : -0.084f) - mx), my += lisse(g) * ((va ? py : 0) - my);
+                    if (k == avant) de = n.pos, l = n.l, t = n.t;
+                    if (cas == 2 && k == avant) p = plus(n.pos, fois(vers(n.rl + n.l, n.rt + haut), 4000));
+                    const Vol e = vol(&n, x = mx * 60, y = my * 60);
+                    if (f || !va) aider(&s, &e, 1, p, 0.6f, &x, &y);   // sans aide : à partir du même endroit
+                    avancer(&n, x, y), p.x += n.avance * ETAPE;
+                }
+                fait[f] = cas < 3 ? v3(0, n.l - l, n.t - t) : moins(n.pos, de);
+            }
+            const float seul = cas == 0 || cas == 6 ? fait[0].z : fait[0].y, aide = cas == 0 || cas == 6 ? fait[1].z : fait[1].y;
+            VOIR((g == LANDMASTER && (cas == 0 || cas == 6)) || aide / seul > 0.88f, "%s, il s'en va d'elle (%d), et il est retenu : %.1f au lieu de %.1f", noms[genre], cas, aide, seul);
+        }
         for (int type = 0; type < 4; type++) {
             float moy[2] = {0}, dedans[2] = {0}, total = 0;
             for (int i = 0; i < 80; i++) for (int aide = 0; aide < 2; aide++) {   // les mêmes combats, sans et avec
