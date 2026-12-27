@@ -725,6 +725,28 @@ static void essai_viseur(void) {
     passer(200, kRien);
     i = instruments();
     VOIR(!i.verrou && !i.nfils, "lâché");
+    // un vaisseau de Star Wolf n'a qu'une boîte : l'aile choisie y est ajoutée, de son côté
+    dedans();
+    regler(R_SUIVI, 0), regler(R_CASSE, 2);
+    uint8_t *l = ennemi(TYPE_LOUP, "wolf.vscript", v3(3000, 0, 0), 0);
+    static const uint32_t loup[] = {0x870ae048, 0x8ed78914, 0x8bea816f};
+    EC(l, uint64_t) = adr(type_de(TYPE_LOUP, "wolf.vscript", 3, loup)), EC(l + 0x344, int32_t) = 4;
+    const int e_loup = entite_n(EC(fiche(l) + 8, uint64_t));
+    g_pose[e_loup].q = (Q4){0, 0, 1, 0}, boite(e_loup, 0, v3(0, 0, 0), v3(40, 40, 40));
+    g_loup_sur = 1;
+    passer(300, kTenu);
+    i = instruments();
+    VOIR(i.verrou && i.partie < 0 && i.nfils == 1 && !i.fil[0].visee, "Star Wolf en entier : %d boîte, partie %d", i.nfils, i.partie);
+    for (int cote = -1; cote < 2; cote += 2) {
+        for (int k = 0; k < 4 && verrou().cle.partie != ZONE + (cote > 0); k++) passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .rx = cote * 30000}), passer(80, kTenu);
+        passer(100, kTenu);
+        i = instruments();
+        float x = 0;
+        for (int k = 0; k < 8; k++) x += (i.fil[1].coin[k].x - i.fil[0].coin[k].x) / 8;
+        VOIR(i.partie == ZONE + (cote > 0) && i.nfils == 2 && !i.fil[0].visee && i.fil[1].visee && x * (float)cote > 0.1f, "son aile : %d boîtes, partie %d, à %f", i.nfils, i.partie, x);
+        ecran();
+    }
+    regler(R_CASSE, 0);
     (void)o;
 }
 

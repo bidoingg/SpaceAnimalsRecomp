@@ -8,7 +8,7 @@
 //   - sur_presentation(), à chaque image : la vitesse du jeu, écrite de ce seul endroit, qui tourne aussi quand plus aucun
 //     script ne passe (chargement, menus) et la ramène alors à 1.
 //
-// Ni les points de vie ni les dégâts ne sont touchés : un tir incliné doit atteindre la cible comme un autre.
+// Ni les points de vie ni les dégâts ne sont touchés ici (casse.h, si) : un tir incliné doit atteindre la cible comme un autre.
 #ifndef COMBAT_H
 #define COMBAT_H
 
@@ -106,6 +106,7 @@ static float vie_de(const Verrou *v) {
     static struct { Cle cle; int boite, max; } vues[48];   // d'un boss pris en entier, c'est la vie de la partie visée
     static unsigned n;
     if (v->vie_max <= 0 || v->vie < 0) return -1;
+    if (zone(v->cle)) return borne((float)v->vie / fmaxf((float)reglage(R_AILE), 1), 0, 1);   // casse : son plein est un réglage, qui peut changer
     unsigned k = 0;
     while (k < 48 && !(vues[k].max && vues[k].boite == v->boite && meme_cle(vues[k].cle, v->cle))) k++;
     if (k == 48) k = n++ % 48, vues[k].cle = v->cle, vues[k].boite = v->boite, vues[k].max = v->vie_max;
@@ -136,6 +137,8 @@ static Endroit montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Verrou *
     return e;
 }
 
+static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, int seul, const Candidat *k, int n, uint64_t ns);   // casse.h
+static void casse_verrou(Verrou *v, const Candidat *k, int n);
 // À chaque passage du réticule du joueur. bons : ses deux cadres sont connus ; ecran : où est le lointain, NULL hors de l'image.
 // nouveau : un autre vaisseau que la dernière fois (un niveau commence) ; rien ne reste verrouillé.
 static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau, int bons, V3 pres, V3 loin, const float *ecran, uint64_t ns) {
@@ -206,6 +209,7 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
             axe_dit = ns;
         }
         const int vus = voulu || finir ? recenser(c, vm, &a, &v, reglage(R_PARTIES), cibles) : 0, n = voulu ? vus : 0;   // il compte aussi les obstacles
+        casse_verrou(&v, cibles, n);   // casse
         const uint64_t vaisseau = n || finir || v.actif ? objet_lie(c, vm, moi, 0x50, NULL) : 0, armes = vaisseau ? objet_lie(c, vm, vaisseau, 0x100, NULL) : 0;
         if (armes && g_trace) dire_constantes(armes);
         if (armes) regarder(c, vm, armes, &a, &v, cibles, n);
@@ -231,6 +235,7 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
             const Endroit e = montrer(c, vm, vaisseau, &v, &a);
             suite_ajouter(&s.cible, ns, &e);
         }
+        casse_montrer(c, vm, vaisseau, &a, &v, seul, cibles, n, ns);   // casse
         if (v.actif && !seul && (fait == V_PRIS || (fait == V_RIEN && seul_avant))) sonner(SON_VERROU);
         else if (v.actif && !seul && fait == V_CHANGE) sonner(SON_SUIVANTE);
         if (hud) hud->show(400);
@@ -293,7 +298,7 @@ static void prevenir_le_jeu(SarCpu *c, uint64_t vm, uint64_t moi, int genre, uin
     if (!lien(c, vm, moi, 0x100, &combat)) return;
     if (fiche_du(&combat) != chez) chez = fiche_du(&combat), g_mise = (Cle){0};
     const float charge = lire_f(etat + 0xc4);
-    const int veut = v && v->cle.partie < 0 && !v->perdu && (genre == BLUE_MARINE || charge >= (g_mise.rec ? 0.10f : 0.45f));
+    const int veut = v && (v->cle.partie < 0 || zone(v->cle)) && !v->perdu && (genre == BLUE_MARINE || charge >= (g_mise.rec ? 0.10f : 0.45f));
     if (veut ? meme_ennemi(g_mise, v->cle) : !g_mise.rec) return;
     const Valeur x = valeur_cible(veut ? v : NULL);
     ecrire(c, vm, &combat, P_CIBLE, &x);
@@ -547,7 +552,7 @@ static const char *incliner(SarCpu *c, uint64_t vm, uint64_t arme, int genre, Va
     if (!fini(p)) return "nowhere";
     if (!du_joueur(c, vm, arme, p, w)) return "not the player's";
 
-    if (genre != T_LASER && s->v.cle.partie < 0) {   // le jeu sait mener un tir chargé ou une bombe jusqu'à un ennemi
+    if (genre != T_LASER && (s->v.cle.partie < 0 || zone(s->v.cle))) {   // le jeu sait mener un tir chargé ou une bombe jusqu'à un ennemi
         args[0] = valeur_cible(&s->v);
         return NULL;
     }

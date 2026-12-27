@@ -19,6 +19,8 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
+| Breakable parts | On the enemy you lock on to, in slow motion or always: red marks what kills it, yellow what cripples it. Flick the right stick left or right to pick a part, then shoot. The ships of the Star Wolf team have two wings that break, and engines that take more damage. Bosses show the parts that can be hurt right now | off |
+| Hits to break a wing, turning lost, engine damage | For the Star Wolf team only. A charged shot or a bomb counts as three hits. A broken wing smokes; the ship turns slower and no longer rolls or loops. While the engines are picked, a shot does more damage than elsewhere, but never the last point: that one is the game's | 3; 40 %; 150 % |
 | Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
 | Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield, boost, ring and bomb gauges go too, in this view only. High can cover the foot of a boss's health bar | raised; no |
 | Targeting array | In the cockpit view, a pane of glass beside the reticle shows the locked target as it turns, its distance, the part you aim at, and the health of bosses and aces. It needs the target lock, so it does nothing with the mouse controls | off |
@@ -49,9 +51,9 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I 
 Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
 MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
 
-`essais/` has four test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
+`essais/` has five test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
 vehicle), `essai_jeu.c`, which runs the whole mod against a stand-in for the engine, `essai_cockpit.c`, which does the same for
-the cockpit view, and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
+the cockpit view, `essai_casse.c` for the parts that break, and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
 of each say how to build it.
 
 ## How it works
@@ -93,6 +95,21 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
 - the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
   shots and bombs know how to home: they get the target itself.
 - ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.
+
+The parts that break (`casse.h`):
+
+- the Star Wolf team's ships have one collision box, and the game doesn't say where a shot went in. So a hit counts for the part
+  the player has picked when the shot lands: the mod reads the hit the game has just counted, and only those of the player on
+  the locked ship. When the mod locks by itself, no part is picked.
+- the mod runs around the update of the script `wolf`, for the four ships of the team only (the same script flies others). With
+  a wing broken it clears what starts a roll or a loop (a shot coming in, the game's own lock on the ship, the swerve) and holds
+  the turning speed under the one the script asks for. The turn back toward the fight stays, and a move already begun ends.
+- the smoke is the one the game leaves behind a ship that goes down. The game ties it to the middle of the ship; the mod ties it
+  to the tip of the wing, and lets go when the ship goes down.
+- a ship whose life goes up again starts a new fight, with its wings back. Nothing is saved.
+- the model doesn't change: the wing smokes, but stays in place.
+- on bosses, nothing is written: the marks only show the parts `cibles.h` knows. Red is for the part that carries the boss's own
+  life in this phase of the fight.
 
 The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h` draws):
 

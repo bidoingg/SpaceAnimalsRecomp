@@ -269,6 +269,7 @@ static int relever_fils(SarCpu *c, uint64_t vm, const Verrou *v, V3 axe, Q4 navi
         for (; k > 0 && gros[k - 1] < g; k--) b[k] = b[k - 1], gros[k] = gros[k - 1];
         b[k] = x, gros[k] = g;
     }
+    if (zone(v->cle) && n && n < FILS_MAX) b[n] = (Bloc){.p = v->p, .demi = v3(12, 12, 12), .q = b[0].q}, gros[n++] = 1e9f;   // casse : une aile n'a pas de boîte
     const V3 z = unitaire(axe), haut0 = q_tourner(navire, v3(0, 0, 1)), x = unitaire(vectoriel(z, fabsf(scalaire(haut0, z)) < 0.98f ? haut0 : v3(0, 0, 1))), y = vectoriel(x, z);
     V3 bas = v3(1e9f, 1e9f, 1e9f), haut = fois(bas, -1);
     for (int i = 0; i < n; i++) {
