@@ -72,7 +72,8 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
   it turns), so the mod knows which stick points at the target. When the player's push goes that way, the mod adds or takes away
   what is missing, never more than the push itself: at rest it does nothing, and it can't turn the ship around. Someone who
   pushes much further than the target is held on it for 0.4 s when the ship arrives there from the side, and not at all when it
-  was already ahead or when the ship had settled on it, so that dodging stays free.
+  was already ahead or when the ship had settled on it, so that dodging stays free. A light push away from an enemy straight
+  ahead moves the ship too, once it has gone to the same side for about half a second.
 - the Landmaster gets the same help for its turret and for its body. With a wall ahead, only the turret keeps it.
 - the help must not steer into things. At each step the mod looks a bit more than a second of flight ahead, along the way to the
   target: rays along the middle and all around the hull, two of them in a spiral so that the edge of a thin plate can't slip

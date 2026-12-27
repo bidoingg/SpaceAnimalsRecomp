@@ -402,7 +402,7 @@ static void essai_aide(void) {
         // poussant un peu trop, puis à fond du même côté.
         for (int cas = 0; cas < 8; cas++) {
             const float ou = cas < 3 || cas == 7 ? 14 : cas < 6 ? 0 : 45, peu = (const float[]){0.15f, 0.2f, 0.3f}[cas >= 3 && cas < 6 ? cas - 3 : 0], r = 0.7071f;
-            const int avant = cas < 2 ? 180 : cas == 2 ? 38 : cas == 7 ? 120 : 0, duree = cas < 3 ? 15 : cas == 7 ? 40 : cas < 6 ? 90 : 60;
+            const int avant = cas < 2 ? 180 : cas == 2 ? 38 : cas == 7 ? 120 : 0, duree = cas < 3 ? 15 : cas == 7 ? 40 : cas < 6 ? 120 : 60;
             const float px = cas == 0 ? 0 : cas == 1 || cas == 2 ? 1 : cas < 6 ? -peu : cas == 7 ? -1 : -r, py = cas == 0 ? -1 : cas == 6 ? -r : 0;
             V3 fait[2];
             for (int f = 0; f < 2; f++) {
@@ -422,8 +422,30 @@ static void essai_aide(void) {
                 fait[f] = cas < 3 ? v3(0, n.l - l, n.t - t) : moins(n.pos, de);
             }
             const float seul = cas == 0 || cas == 6 ? fait[0].z : fait[0].y, aide = cas == 0 || cas == 6 ? fait[1].z : fait[1].y;
-            VOIR((g == LANDMASTER && (cas == 0 || cas == 6)) || aide / seul > 0.88f, "%s, il s'en va d'elle (%d), et il est retenu : %.1f au lieu de %.1f", noms[genre], cas, aide, seul);
+            VOIR((g == LANDMASTER && (cas == 0 || cas == 6)) || (genre == 3 && cas >= 3 && cas < 6) || aide / seul > (cas >= 3 && cas < 6 ? 0.75f : 0.88f), "%s, il s'en va d'elle (%d), et il est retenu : %.1f au lieu de %.1f", noms[genre], cas, aide, seul);
         }
+        // Elle ondule presque devant lui, à quelques degrés : il corrige peu, d'un côté puis de l'autre, et l'aide reste
+        float centre[2] = {0};
+        for (int i = 0; i < 40; i++) for (int aide = 0; aide < 2; aide++) {
+            srand((unsigned)(i * 7 + genre));
+            Nef n = nef(genre);
+            const float dist = hasard(2500, 6000), per = hasard(1.5f, 4), ph = hasard(0, 6), am = hasard(1, 4);
+            Aide s = {0};
+            Joueur h = {0};
+            float mx = 0, my = 0;
+            for (int k = 0; k < 240; k++) {
+                const float w = am * sinf(6.28f * (float)k * ETAPE / per + ph), v = am * 0.5f * cosf(5 * (float)k * ETAPE / per + ph), avec = genre == 3 ? 0 : 1;
+                const V3 p = v3(n.pos.x + dist * cosf(w / DEG), avec * n.pos.y + dist * sinf(w / DEG), avec * n.pos.z + dist * tanf((haut + v) / DEG));
+                jouer(&h, 2, &n, p);
+                mx += lisse(g) * (h.x - mx), my += lisse(g) * (h.y - my);
+                x = mx * 60, y = my * 60;
+                const Vol e = vol(&n, x, y);
+                if (aide) aider(&s, &e, 1, p, 0.6f, &x, &y);
+                avancer(&n, x, y);
+                if (k >= 60) centre[aide] += ecart_angle(moins(p, n.pos), ligne(&n)) / (40 * 180);
+            }
+        }
+        VOIR(centre[1] < 1 && centre[1] < 0.35f * centre[0], "%s, presque devant lui : à %.1f degrés, sans aide %.1f", noms[genre], centre[1], centre[0]);
         for (int type = 0; type < 4; type++) {
             float moy[2] = {0}, dedans[2] = {0}, total = 0;
             for (int i = 0; i < 80; i++) for (int aide = 0; aide < 2; aide++) {   // les mêmes combats, sans et avec

@@ -342,7 +342,7 @@ static void stick_pour(int genre, float vl, float vt, float *x, float *y) {
 // l'aide n'ajoute ni n'ôte jamais plus que ce qu'il pousse lui-même : elle ne part pas sans lui, ne va pas contre lui, et ne le
 // mène nulle part où il n'aille déjà. Poussé bien plus loin qu'elle, le vaisseau s'y arrête un instant, puis passe.
 // Une étape. force : 0 à 1. Rend 1 et le stick (-60 à 60) à donner au vaisseau, ou 0 : laisser celui du joueur.
-typedef struct { float poids, taux, avant, dx, dy, patience, pose, lent; int connu, venu; } Aide;   // dx, dy : ce qu'elle ajoute
+typedef struct { float poids, taux, avant, dx, dy, patience, pose, lent, ox, oy; int connu; } Aide;   // dx, dy : ce qu'elle ajoute
 static int aider(Aide *s, const Vol *e, int voulu, V3 cible, float force, float *sx, float *sy) {
     const V3 d = moins(cible, e->pos);
     const float dist = norme(d), lacet = lacet_de(d), tangage = tangage_de(d), pousse = sqrtf(e->jx * e->jx + e->jy * e->jy), m = pousse / 60;
@@ -373,11 +373,13 @@ static int aider(Aide *s, const Vol *e, int voulu, V3 cible, float force, float 
         const float accord = marche(-8, -1, vers) * (a > b ? a : b);
         const float ex = borne(bx, -60, 60) - e->jx, ey = borne(by, -60, 60) - e->jy, long_ = ex * ux + ey * uy;
         // Bien plus que ce qu'il faut pour la garder, c'est qu'il va plus loin : il s'arrête un instant sur la cible où il
-        // arrive, de quoi relâcher un peu, puis il passe. D'une cible déjà devant lui, il part sans être retenu, même en
-        // poussant peu ; posé sur elle depuis un moment, aussi, dès qu'il pousse plus.
+        // arrive, de quoi relâcher un peu, puis il passe. D'une cible déjà devant lui, il part sans être retenu ; posé sur elle
+        // depuis un moment, aussi, dès qu'il pousse plus. S'il pousse peu mais toujours du même côté, il part aussi : ox, oy est
+        // la moyenne de ce qu'il pousse de trop, presque nulle quand il corrige d'un côté puis de l'autre.
         const float reste = -(el * ux + et * uy), trop = pousse - vers + vire / 0.68f * ux;   // reste : degrés à tourner dans ce sens
-        s->venu = reste > 2.5f || (s->venu && reste > -6);   // il est venu à elle
-        const float exces = s->venu ? marche(12, 26, trop) : marche(2, 8, trop);
+        const float px = ux - tx / pousse, py = uy - ty / pousse, pn = fmaxf(1, sqrtf(px * px + py * py));
+        s->ox += ETAPE / 0.3f * (px / pn - s->ox), s->oy += ETAPE / 0.3f * (py / pn - s->oy);
+        const float exces = fmaxf(ouvert ? 0 : marche(0.6f, 0.8f, s->ox * ux + s->oy * uy), marche(12, 26, trop));
         s->pose = fabsf(reste) < 3 ? s->pose + ETAPE : 0;
         if (reste > 6) s->patience = fmaxf(s->patience, 0.4f * marche(4, 14, reste));
         else if (reste < -6 || (s->pose > 0.5f && pousse - s->lent > 6)) s->patience = 0;
@@ -385,7 +387,7 @@ static int aider(Aide *s, const Vol *e, int voulu, V3 cible, float force, float 
         const float tient = fmaxf(1 - exces, borne(s->patience / 0.15f, 0, 1));
         dx = accord * ((long_ < 0 ? tient : 1) * long_ * ux + tient * (ex - long_ * ux));
         dy = accord * ((long_ < 0 ? tient : 1) * long_ * uy + tient * (ey - long_ * uy));
-    } else s->patience = s->pose = 0, s->venu = 0;
+    } else s->patience = s->pose = s->ox = s->oy = 0;
     s->dx += borne(dx * s->poids - s->dx, -9, 9), s->dy += borne(dy * s->poids - s->dy, -9, 9);   // sans à-coup
     const float part = borne(force * 1.5f, 0, 1) * pousse, n = sqrtf(s->dx * s->dx + s->dy * s->dy);
     if (!(n <= part)) s->dx = n > 0 ? s->dx * part / n : 0, s->dy = n > 0 ? s->dy * part / n : 0;   // jamais plus que sa poussée
