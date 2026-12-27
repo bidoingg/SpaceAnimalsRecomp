@@ -331,7 +331,7 @@ static void essai_reacteurs(void) {
     passer(300, kTenu);
     toucher(l, 1, 0, 10), etapes(1, kTenu);
     VOIR(vie(l) == 90, "sans marques : les dégâts du jeu (%d)", vie(l));
-    ralentir();
+    ralentir(), regler(R_MOTEUR, 200);
     toucher(l, 1, 0, 10), etapes(1, kTenu);
     VOIR(vie(l) == 70, "aux réacteurs : le double (%d)", vie(l));
     regler(R_MOTEUR, 100), toucher(l, 1, 0, 10), etapes(1, kTenu);

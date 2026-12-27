@@ -72,7 +72,7 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_EPURE] = {"cockpit_clean", 0, 1},       [R_VISEUR] = {"cockpit_targeting", 0, 1},
     [R_INTERIEUR] = {"cockpit_interior", 0, 1},
     [R_CASSE] = {"breakable_parts", 0, 2},     [R_AILE] = {"wing_hits", 3, 8},
-    [R_MOTEUR] = {"engine_damage", 200, 400},  [R_VIRAGE] = {"wing_turn_loss", 40, 80},
+    [R_MOTEUR] = {"engine_damage", 150, 400},  [R_VIRAGE] = {"wing_turn_loss", 40, 80},
 };
 static atomic_int g_reglage[R_NB];
 
