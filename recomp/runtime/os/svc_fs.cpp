@@ -6,7 +6,9 @@
 #include <cmath>
 #include <chrono>
 #include "svc_util.h"
+#include "hud_mods.h"
 #include "settings.h"
+#include "data_zip.h"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -90,6 +92,31 @@ struct Romfs {
 #endif
     }
 
+    bool lire_nup(uint64_t off, void* dst, uint32_t n) const {
+#ifdef _WIN32
+        OVERLAPPED ov{};
+        ov.Offset = (DWORD)off, ov.OffsetHigh = (DWORD)(off >> 32);
+        DWORD lu = 0;
+        return ReadFile(nup, dst, n, &lu, &ov) && lu == n;
+#else
+        return pread(nup, dst, n, (off_t)off) == (ssize_t)n;
+#endif
+    }
+
+    // data.zip avec les entrées des mods : `index` prend la place du début de l'archive, `suite` vient après sa fin
+    bool archive_des_mods(const RomfsFile& rf, const std::vector<data_zip::Entree>& entrees, std::vector<uint8_t>& index,
+                          std::vector<uint8_t>& suite) const {
+        uint8_t entete[data_zip::kEntete];
+        const uint64_t t = rf.size > sizeof entete && lire_nup(rf.nup_offset, entete, sizeof entete) ? data_zip::taille_index(entete) : 0;
+        if (!t || t >= rf.size || t > (64u << 20)) return false;
+        index.resize((size_t)t);
+        if (!lire_nup(rf.nup_offset, index.data(), (uint32_t)t)) return false;
+        const auto absentes = data_zip::remplacer(index, rf.size, entrees, suite);
+        for (const data_zip::Entree* e : absentes) HLOG("fs", "[%s] the game has no file %s", e->mod.c_str(), e->chemin.c_str());
+        HLOG("fs", "romfs: /%s: %zu file(s) replaced by mods, in memory", rf.path.c_str(), entrees.size() - absentes.size());
+        return !suite.empty();
+    }
+
     static uint32_t hash(uint32_t parent, const std::string& name) {
         uint32_t h = parent ^ 123456789u;
         for (unsigned char c : name) {
@@ -132,9 +159,13 @@ struct Romfs {
         GetModuleFileNameA(nullptr, exe, MAX_PATH);
         std::string odir = exe;
         odir = odir.substr(0, odir.find_last_of("\/") + 1) + "romfs_override" PSEP;
+        std::vector<std::pair<std::string, std::string>> des_mods = hud::variables_moteur();   // la liste est close ici
+        const std::vector<data_zip::Entree> fichiers_des_mods = hud::fichiers_du_jeu();   // et celle-ci
         for (size_t i = 0; i < g_romfs.size(); i++) {
             RomfsFile rf = g_romfs[i];
             std::shared_ptr<std::vector<uint8_t>> host;
+            std::vector<uint8_t> index, suite;   // data.zip avec des entrées de mods
+            const uint64_t taille = rf.size;
             if (FILE* of = fopen((odir + rf.path).c_str(), "rb")) {
                 host = std::make_shared<std::vector<uint8_t>>();
                 uint8_t buf[65536];
@@ -160,6 +191,11 @@ struct Romfs {
                     std::vector<std::pair<std::string, std::string>> add;
                     if (txt.find("out.desired_frame_time") == std::string::npos) add.push_back({"out.desired_frame_time", "0.004"});
                     for (auto& kv : recomp_cvars()) add.push_back(kv);
+                    for (auto& kv : des_mods) {   // mods : jamais à la place d'une entrée du recomp
+                        if (std::none_of(add.begin(), add.end(), [&](const auto& a) { return a.first == kv.first; })) add.push_back(kv);
+                        else HLOG("fs", "engine variable %s asked by a mod: not used, SpaceAnimalsRecomp sets it", kv.first.c_str());
+                    }
+                    des_mods.clear();
                     if (const char* e = getenv("RECOMP_CVARS")) {
                         std::string all = e;
                         for (size_t p0 = 0; p0 < all.size();) {
@@ -192,6 +228,9 @@ struct Romfs {
                         for (auto& kv : add) HLOG("fs", "engine variable: %s = %s", kv.first.c_str(), kv.second.c_str());
                     }
                 }
+            } else if (rf.path == "data.zip" && nup_ouvert() && !fichiers_des_mods.empty()) {
+                if (archive_des_mods(rf, fichiers_des_mods, index, suite)) rf.size += suite.size();
+                else HLOG("fs", "romfs: /%s left as it is", rf.path.c_str()), suite.clear();
             }
             if (rf.path.find('/') != std::string::npos)
                 HLOG("fs", "romfs: unsupported subfolders (%s)", rf.path.c_str());
@@ -208,10 +247,19 @@ struct Romfs {
             filehash[b] = off;
             filemeta.insert(filemeta.end(), rf.path.begin(), rf.path.end());
             filemeta.resize(filemeta.size() + padded - nlen, 0);
-            files.push_back(F{data, rf.size, rf.nup_offset, host});
+            if (suite.empty()) {
+                files.push_back(F{data, rf.size, rf.nup_offset, host});
+            } else {   // l'index et la suite en mémoire, le reste en place dans le .nup
+                const uint64_t n = index.size();
+                files.push_back(F{data, n, 0, std::make_shared<std::vector<uint8_t>>(std::move(index))});
+                files.push_back(F{data + n, taille - n, rf.nup_offset + n, nullptr});
+                files.push_back(F{data + taille, suite.size(), 0, std::make_shared<std::vector<uint8_t>>(std::move(suite))});
+            }
             HLOG("fs", "romfs: /%s (%.1f MB)", rf.path.c_str(), rf.size / 1048576.0);
             data = (data + rf.size + 15) & ~15ull;
         }
+        for (auto& kv : des_mods)
+            HLOG("fs", "engine variable %s asked by a mod: not used, the engine's variables file is left as it is", kv.first.c_str());
         uint64_t h[10];
         h[0] = 0x50;
         uint64_t p = 0x50;

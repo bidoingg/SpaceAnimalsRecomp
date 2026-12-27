@@ -4,10 +4,14 @@
 // l'horloge de la carte son rythme ainsi la consommation des flux du jeu (pas de dérive entre deux
 // horloges). Format demandé : 48 kHz, flottant 32 bits, stéréo ou 5.1 (canaux : le 5.1 avec le masque de haut-parleurs
 // du périphérique, arrière ou côtés) ; Windows convertit vers le format du périphérique (AUTOCONVERTPCM). Périphérique absent ou perdu : nouvel essai toutes les secondes, et le
-// HLE revient à son horloge virtuelle, pour que le jeu n'attende jamais une carte son.
+// HLE revient à son horloge virtuelle, pour que le jeu n'attende jamais une carte son. Quand le périphérique par défaut
+// change (casque branché, diffusion vers un autre écran qui prend le son puis le rend), la sortie le suit ; le nombre de
+// canaux, lui, reste celui du démarrage : c'est celui que le jeu mixe, et Windows le convertit.
 //
 // Réglages : RECOMP_NO_AUDIO=1 (pas de sortie), RECOMP_VOLUME=0..100 (gain de sortie, 100 par défaut),
 // RECOMP_AUDIO_WAV=fichier.wav (enregistre le mixage, avant le volume : vérification sans haut-parleurs).
+// RECOMP_AUDIO_REOPEN=n (essai, Windows) : ferme et rouvre la sortie toutes les n secondes, comme si le périphérique par
+// défaut changeait, sans toucher aux réglages de Windows.
 // Linux : flux SDL3 (SDL_OpenAudioDeviceStream) sur le périphérique par défaut, rempli par son rappel au rythme de la
 // carte son (même principe) ; SDL convertit vers le format du périphérique et suit un changement de périphérique.
 #ifdef _WIN32
@@ -59,6 +63,8 @@ const GUID kCLSID_MMDeviceEnumerator = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D,
 const GUID kIID_IMMDeviceEnumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
 const GUID kIID_IAudioClient = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
 const GUID kIID_IAudioRenderClient = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
+const GUID kIID_IUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+const GUID kIID_IMMNotificationClient = {0x7991EEC9, 0x7E89, 0x4D85, {0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0}};
 const GUID kSUBTYPE_IEEE_FLOAT = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
 
 // Nom du périphérique (PKEY_Device_FriendlyName) pour le journal : on sait ainsi où sort le son.
@@ -127,6 +133,34 @@ struct Wav {
 };
 
 #ifdef _WIN32
+// ---------------------------------------------------------------- changement de périphérique par défaut
+// Windows appelle ceci depuis un fil à lui : noté ici, traité par le fil de rendu. Un seul, jamais détruit.
+std::atomic<bool> g_defaut_change{false};
+struct Avis final : IMMNotificationClient {
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** o) override {
+        const bool oui = IsEqualGUID(id, kIID_IUnknown) || IsEqualGUID(id, kIID_IMMNotificationClient);
+        *o = oui ? this : nullptr;
+        return oui ? S_OK : E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flux, ERole role, LPCWSTR) override {
+        if (flux == eRender && role == eConsole) g_defaut_change = true;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+};
+void suivre_defaut() {   // (sans lui : la sortie reste où elle s'est ouverte)
+    static Avis avis;
+    IMMDeviceEnumerator* en = nullptr;   // gardé : le rendre retirerait l'abonnement
+    HRESULT hr = CoCreateInstance(kCLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, kIID_IMMDeviceEnumerator, (void**)&en);
+    if (SUCCEEDED(hr)) hr = en->RegisterEndpointNotificationCallback(&avis);
+    if (FAILED(hr)) HLOG("audio", "changes of the default output device are not followed (0x%08lx)", (unsigned long)hr);
+}
+
 // ---------------------------------------------------------------- périphérique
 struct Dev {
     IMMDeviceEnumerator* en = nullptr;
@@ -150,6 +184,17 @@ struct Dev {
         if (!quiet) HLOG("audio", "audio output: %s (0x%08lx)", what, (unsigned long)hr);
         close();
         return false;
+    }
+    // Le périphérique par défaut est-il un autre que celui-ci ? (plus aucun, ou illisible : non, le client le dira)
+    bool depasse() const {
+        IMMDevice* d = nullptr;
+        LPWSTR a = nullptr, b = nullptr;
+        const bool autre = SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &d)) && SUCCEEDED(d->GetId(&a)) &&
+                           SUCCEEDED(dev->GetId(&b)) && wcscmp(a, b) != 0;
+        CoTaskMemFree(a);
+        CoTaskMemFree(b);
+        if (d) d->Release();
+        return autre;
     }
     bool open(bool quiet) {
         HRESULT hr = CoCreateInstance(kCLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, kIID_IMMDeviceEnumerator, (void**)&en);
@@ -206,6 +251,10 @@ void render_thread() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     Wav wav;
     if (const char* p = getenv("RECOMP_AUDIO_WAV")) wav.open(p);
+    const char* e = getenv("RECOMP_AUDIO_REOPEN");
+    const ULONGLONG pas_essai = e ? 1000ull * (ULONGLONG)std::max(atoi(e), 0) : 0;
+    ULONGLONG essai = GetTickCount64() + pas_essai;
+    suivre_defaut();
     Dev d;
     int tries = 0;
     for (;;) {
@@ -215,6 +264,13 @@ void render_thread() {
                 continue;
             }
             tries = 0;
+        }
+        const bool force = pas_essai && GetTickCount64() >= essai;
+        if (force) essai = GetTickCount64() + pas_essai;
+        if ((g_defaut_change.exchange(false) && d.depasse()) || force) {
+            HLOG("audio", force ? "RECOMP_AUDIO_REOPEN: reopening" : "the default output device changed: reopening");
+            d.close();
+            continue;
         }
         WaitForSingleObject(d.ev, 100);
         UINT32 pad = 0;

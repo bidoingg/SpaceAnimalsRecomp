@@ -23,8 +23,10 @@
 // cherchée que là, sans y être, et seules les manettes Xbox marchaient. Joy-Con : une paire est réunie en une manette
 // (SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS) ; un Joy-Con seul se tient à l'horizontale, comme une petite manette.
 #include "gfx.h"
+#include "hud_mods.h"
 #include "menu.h"
 #include "plugin.h"
+#include "plugin/sar_hud.h"
 #include "settings.h"
 
 #ifdef _WIN32
@@ -124,6 +126,7 @@ struct Pad {
 };
 bool g_sdl = false;
 std::vector<Pad> g_pads;
+sdl::JoystickID g_en_main = 0;   // la dernière manette dont le joueur s'est servi (0 : aucune encore)
 
 #ifdef _WIN32
 std::string utf8(const std::wstring& w) {
@@ -293,6 +296,51 @@ void suivre_pads() {
     }
 }
 
+// RECOMP_PAD_KIND="ps5" ou "0:xbox,45:ps5" (essai) : la sorte de manette dite aux mods, sans en avoir une ; les instants
+// sont en secondes depuis la première lecture des entrées, comme ceux de RECOMP_KEY_SCRIPT. -1 : la vraie.
+int sorte_imposee(uint64_t ms) {
+    static const std::vector<std::pair<uint64_t, int>> v = [] {
+        static const char* const noms[] = {"none", "other", "xbox", "ps3", "ps4", "ps5", "nintendo"};   // SAR_HUD_PAD_*
+        std::vector<std::pair<uint64_t, int>> r;
+        const char* s = getenv("RECOMP_PAD_KIND");
+        const std::string tout = s ? s : "";
+        for (size_t p = 0, fin; p < tout.size(); p = fin + 1) {
+            fin = std::min(tout.find(',', p), tout.size());
+            const std::string un = tout.substr(p, fin - p);
+            const size_t deux = un.find(':');   // absent : npos + 1 = 0, tout est le nom, et l'instant 0
+            for (int i = 0; i < (int)(sizeof noms / sizeof *noms); i++)
+                if (un.substr(deux + 1) == noms[i]) r.push_back({deux == std::string::npos ? 0 : (uint64_t)(atof(un.c_str()) * 1000.0), i});
+        }
+        std::stable_sort(r.begin(), r.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        if (s) HLOG("input", "RECOMP_PAD_KIND: %zu change(s)", r.size());
+        return r;
+    }();
+    int sorte = -1;
+    for (const auto& [t, k] : v)
+        if (t <= ms) sorte = k;
+    return sorte;
+}
+
+// Pour les mods (hud_mods.h) : la sorte de la dernière manette utilisée, ou de la première branchée tant qu'aucune n'a
+// servi. `lue` : la fenêtre est active (sans SDL, une manette n'est vue qu'alors ; la dernière réponse reste).
+int sorte_de_manette(bool xinput, bool lue) {
+    static int sans_sdl = SAR_HUD_PAD_NONE;
+    if (!g_sdl && lue) sans_sdl = xinput ? SAR_HUD_PAD_XBOX : SAR_HUD_PAD_NONE;
+    if (!g_sdl) return sans_sdl;
+    if (g_pads.empty()) return SAR_HUD_PAD_NONE;
+    const Pad* p = &g_pads[0];
+    for (const Pad& x : g_pads)
+        if (x.id == g_en_main) p = &x;
+    switch (p->type) {   // SDL_GamepadType, voir sdl::kTypes
+    case 2: case 3: return SAR_HUD_PAD_XBOX;
+    case 4: return SAR_HUD_PAD_PS3;
+    case 5: return SAR_HUD_PAD_PS4;
+    case 6: return SAR_HUD_PAD_PS5;
+    case sdl::TYPE_SWITCH_PRO: case 10: return SAR_HUD_PAD_NINTENDO;   // 10 : la paire de Joy-Con
+    }   // un Joy-Con seul, une manette GameCube : A y est en bas, comme sur Xbox
+    return SAR_HUD_PAD_OTHER;
+}
+
 void init() {
     g_sdl = charger_sdl();
 #ifdef _WIN32
@@ -338,8 +386,9 @@ void appliquer_vibrations(bool actif) {
         std::lock_guard<std::mutex> lk(g_vib_lk);
         memcpy(v, g_vib, sizeof v);
     }
-    if (!actif || settings().vibration <= 0) memset(v, 0, sizeof v);   // fenêtre en arrière-plan : rien
-    const float bas = std::max(v[0][0], v[1][0]), haut = std::max(v[0][2], v[1][2]);
+    float bas = std::max(v[0][0], v[1][0]), haut = std::max(v[0][2], v[1][2]);
+    hud::secousse(&bas, &haut);   // celle d'un mod s'ajoute à la vibration du jeu
+    if (!actif || settings().vibration <= 0) bas = haut = 0;   // fenêtre en arrière-plan : rien
     const uint64_t t = GetTickCount64();
     if (g_sdl) {
         for (Pad& p : g_pads) {
@@ -641,14 +690,17 @@ HostPad host_poll_input() {
 #endif   // (Linux : les événements de SDL sont traités par le fil principal, present.cpp)
         if (++tour % 30 == 0) suivre_pads();
         sdl::UpdateGamepads();
+        sdl::JoystickID servie = 0;   // la manette utilisée à cette lecture ; celle que le joueur a déjà en main d'abord
         for (Pad& pd : g_pads) {
             if (!lire) break;
             p.xinput = true;
             // chaque bouton de la Switch : l'entrée choisie (settings().pad ; par défaut, la disposition par position)
             for (int i = 0; i < Settings::PAD_NB; i++)
                 if (entree_sdl(pd.g, settings().pad[i])) p.buttons |= kBoutons[i];
+            uint32_t siennes = 0;
             for (int e = Settings::P_SUD; e < Settings::P_NB; e++)
-                if (entree_sdl(pd.g, e)) brut |= 1u << e;
+                if (entree_sdl(pd.g, e)) siennes |= 1u << e;
+            brut |= siennes;
             // SDL : y positif vers le bas ; Switch : vers le haut
             auto ax = [&](int a, bool inv, int32_t dz) {
                 int32_t v = sdl::GetGamepadAxis(pd.g, a);
@@ -662,7 +714,17 @@ HostPad host_poll_input() {
             brut_lx = mix(brut_lx, ax(sdl::LEFTX, false, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE));
             brut_ly = mix(brut_ly, ax(sdl::LEFTY, true, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE));
             brut_ry = mix(brut_ry, ax(sdl::RIGHTY, true, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE));
+            // un bouton, ou un stick à mi-course (pas celui d'une manette posée qui dérive)
+            auto penche = [&](int a) { return std::abs((int)sdl::GetGamepadAxis(pd.g, a)) > STICK_MAX / 2; };
+            if (siennes || penche(sdl::LEFTX) || penche(sdl::LEFTY) || penche(sdl::RIGHTX) || penche(sdl::RIGHTY))
+                if (!servie || pd.id == g_en_main) servie = pd.id;
         }
+        // Une autre manette ne prend la main qu'après une demi-seconde sans la première : une même manette se présente
+        // parfois deux fois, la vraie et une copie Xbox un peu en retard (DS4Windows).
+        static uint64_t derniere = 0;
+        const uint64_t t = GetTickCount64();
+        const bool la = std::any_of(g_pads.begin(), g_pads.end(), [](const Pad& x) { return x.id == g_en_main; });
+        if (servie && (servie == g_en_main || !la || t - derniere >= 500)) g_en_main = servie, derniere = t;
     }
     appliquer_vibrations(lire && !menu::ouvert());   // pas de vibrations pendant que le menu en jeu est ouvert
 #ifdef _WIN32
@@ -698,6 +760,8 @@ HostPad host_poll_input() {
     static const uint64_t t_first = GetTickCount64();
     bool pressing = autopress || (press_until >= 0 && GetTickCount64() - t_first < (uint64_t)press_until * 1000);
     const uint64_t ms = GetTickCount64() - t_first;
+    const int imposee = sorte_imposee(ms);
+    hud::manette(imposee >= 0 ? imposee : sorte_de_manette(p.xinput, lire));
     // partie en ligne d'un greffon (plugin.cpp, session_lock) : ni script, ni enregistrement, ni appui automatique
     const bool session = plugin_session_verrouillee();
     if (!session) input_record(ms, p.buttons | stick_dirs(p.lx, p.ly, BTN_LS_LEFT) | stick_dirs(p.rx, p.ry, BTN_RS_LEFT));

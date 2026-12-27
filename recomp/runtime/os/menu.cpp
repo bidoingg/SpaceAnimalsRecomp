@@ -13,6 +13,7 @@
 #include "menu.h"
 
 #include "audio_out.h"
+#include "hud_mods.h"
 #include "menu_ui.h"
 #include "settings.h"
 #include "ui_mods.h"
@@ -1394,7 +1395,7 @@ bool a_dessiner() {
     if (g_ouvert && g_vue == V_MOD && nb_onglets_mods() == 0) g_vue = V_JEU;   // plus de mod (refusé)
     if (g_vue == V_MOD) g_onglet_mod = mods::onglet_ouvert();   // un onglet de mod retiré (ou en panne) : sa place change
     const bool av = avis_visible();
-    return g_ouvert || settings().show_fps || rappel_visible() || av || dessus;
+    return g_ouvert || settings().show_fps || rappel_visible() || av || dessus || hud::a_dessiner();
 }
 
 void dessiner(float w, float h) {
@@ -1404,6 +1405,7 @@ void dessiner(float w, float h) {
     auto point = [](int e) { return e == Settings::P_NORD ? 0 : e == Settings::P_EST ? 1 : e == Settings::P_OUEST ? 2 : 3; };
     c.point_valider = point(entree_valider());
     c.point_retour = point(entree_retour());
+    if (!g_ouvert) hud::dessiner(c.d, w, h);   // sous tout le reste : ce que les mods montrent pendant la partie
     if (settings().show_fps) dessiner_compteur(c);
     if (g_ouvert && !g_seule) dessiner_menu(c);
     else if (!g_ouvert && rappel_visible()) dessiner_rappel(c);

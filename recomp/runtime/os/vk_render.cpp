@@ -46,6 +46,7 @@ inline void* GetProcAddress(HMODULE m, const char* nom) { return dlsym(m, nom); 
 #include "dlss.h"
 #include "fsr.h"
 #include "dlss_spirv.h"
+#include "hud_mods.h"
 #include "menu.h"
 #include "menu_vk.h"
 
@@ -672,6 +673,7 @@ bool create_swapchain(HWND hwnd, VkSwapchainKHR old = VK_NULL_HANDLE) {
     ci.imageExtent = ext;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (getenv("RECOMP_SNAPSHOT_SCREEN")) ci.imageUsage |= caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
@@ -5005,9 +5007,77 @@ bool readback_half(Image& im, const int32_t* crop, uint32_t& w2, uint32_t& h2) {
     }
     return true;
 }
+// RECOMP_SNAPSHOT_SCREEN=1 (essai) : les instantanés montrent l'image de la fenêtre, avec ce qui se dessine par-dessus
+// celle du jeu (menu en jeu, compteur, extension « hud » des mods), copiée ici juste avant chaque présentation.
+Image g_ecran;
+bool g_ecran_prete = false;   // la copie est celle de cette présentation (fenêtre réduite : il n'y en a pas)
+void ecran_copier(VkImage fenetre) {   // `fenetre` : en TRANSFER_DST_OPTIMAL avant et après ; nulle sans image d'écran
+    static const bool voulu = getenv("RECOMP_SNAPSHOT_SCREEN") != nullptr;
+    g_ecran_prete = false;
+    if (!voulu || !fenetre) return;
+    if (g_ecran.img && (g_ecran.w != g.scext.width || g_ecran.h != g.scext.height)) {
+        vkDeviceWaitIdle(g.dev);
+        vkDestroyImage(g.dev, g_ecran.img, nullptr);
+        vkFreeMemory(g.dev, g_ecran.mem, nullptr);
+        g_ecran.img = VK_NULL_HANDLE;
+    }
+    if (!g_ecran.img) {
+        VkSurfaceCapabilitiesKHR caps;
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.pd, g.surf, &caps) != VK_SUCCESS ||
+            !(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))
+            return;
+        const bool srgb = g.scfmt == VK_FORMAT_B8G8R8A8_SRGB || g.scfmt == VK_FORMAT_R8G8B8A8_SRGB;
+        g_ecran.fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        g_ecran.w = g.scext.width, g_ecran.h = g.scext.height;
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.imageType = VK_IMAGE_TYPE_2D;
+        ci.format = g_ecran.fmt;
+        ci.extent = {g_ecran.w, g_ecran.h, 1};
+        ci.mipLevels = ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (vkCreateImage(g.dev, &ci, nullptr, &g_ecran.img) != VK_SUCCESS) return;
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(g.dev, g_ecran.img, &mr);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(g.dev, &ai, nullptr, &g_ecran.mem) != VK_SUCCESS) {
+            vkDestroyImage(g.dev, g_ecran.img, nullptr);
+            g_ecran.img = VK_NULL_HANDLE;
+            return;
+        }
+        vkBindImageMemory(g.dev, g_ecran.img, g_ecran.mem, 0);
+    }
+    VkImageMemoryBarrier2 ib[2];
+    for (int i = 0; i < 2; i++) {
+        ib[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        ib[i].srcStageMask = ib[i].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        ib[i].srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        ib[i].dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        ib[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    }
+    ib[0].image = fenetre;
+    ib[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ib[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    ib[1].image = g_ecran.img;
+    ib[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, ib[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 2;
+    di.pImageMemoryBarriers = ib;
+    vkCmdPipelineBarrier2(g.cb, &di);
+    VkImageBlit bl{};   // (blit : les canaux de la fenêtre peuvent être dans l'autre ordre)
+    bl.srcSubresource = bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.srcOffsets[1] = bl.dstOffsets[1] = {(int32_t)g_ecran.w, (int32_t)g_ecran.h, 1};
+    vkCmdBlitImage(g.cb, fenetre, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_ecran.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
+    ib[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ib[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    ib[1].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier2(g.cb, &di);
+    g_ecran_prete = true;
+}
 void snapshot(Image& im, uint64_t frame, const int32_t* crop) {
     uint32_t w2, h2;
-    if (!readback_half(im, crop, w2, h2)) return;
+    if (!readback_half(g_ecran_prete ? g_ecran : im, g_ecran_prete ? nullptr : crop, w2, h2)) return;
     char path[160];
     static const char* dir = getenv("RECOMP_SNAPSHOT_DIR");   // dossier des instantanés (existant)
     if (dir) snprintf(path, sizeof path, "%s/snapshot_%06llu.png", dir, (unsigned long long)frame);
@@ -6132,6 +6202,40 @@ void skip(const char* why, const std::string& label) {
     static std::set<std::string> seen;
     if (seen.size() < 512 && seen.insert(std::string(why) + "|" + label).second)
         HLOG("vk", "draw skipped (%s): '%s'", why, label.c_str());
+}
+
+// Bande noire d'une cinématique (un mod peut les couper : hud_mods.h) : un rectangle d'interface et son liseré (30
+// indices), toute la largeur, de 2,5 à 20 % de la hauteur, collé au bord haut ou bas, ou au-delà quand il glisse à
+// l'entrée et à la sortie. Le voile de fondu couvre toute la hauteur : il reste. Boîte des sommets lus par ses index
+// (attribut 0, position dans le canevas), passée par la transformation du shader de sommets (banque 3 : x·c[8] + c[0],
+// y·c[9] + c[1]).
+// D'après DavidEscalante/SpaceAnimalsRecomp-macOS (GPL-3.0), vk_render.cpp, ui_rect et bande_cinematique.
+bool bande_cinematique(const nvn::GfxState& s, const DrawCall& d, const std::string& label) {
+    if (d.kind != DrawCall::Elements || d.count != 30 || !d.index_addr || s.nattr < 1) return false;
+    if (label.find("vui.frag") == std::string::npos && label.find("vui_depth_mask") == std::string::npos) return false;
+    const uint32_t a = s.attribs[0], st = (a >> 10) & 0x1f, off = a >> 15;
+    if (st >= (uint32_t)s.nstream || !s.vb[st].addr) return false;
+    const VkFormat f = vertex_format(a & 0x3ff);
+    if (f != VK_FORMAT_R32G32_SFLOAT && f != VK_FORMAT_R32G32B32_SFLOAT && f != VK_FORMAT_R32G32B32A32_SFLOAT) return false;
+    const nvn::Range& u = s.ubo[0][0];
+    const uint32_t isz = d.index_type == 1 ? 2 : d.index_type == 2 ? 4 : 1, pas = s.streams[st][0];
+    const uint64_t ia = d.index_addr + (uint64_t)d.first * isz;
+    if (!u.addr || u.size < 40 || !mem_valid(u.addr, 40) || !mem_valid(ia, 30 * isz)) return false;
+    const float* c = (const float*)u.addr;
+    float e[4] = {1e30f, -1e30f, 1e30f, -1e30f};
+    for (uint32_t i = 0; i < 30; i++) {
+        uint32_t k = 0;
+        memcpy(&k, (const void*)(ia + (uint64_t)i * isz), isz);
+        const int64_t v = (int64_t)k + d.base_vertex;
+        const uint64_t va = s.vb[st].addr + (uint64_t)v * pas + off;
+        if (v < 0 || va + 8 > s.vb[st].addr + s.vb[st].size || !mem_valid(va, 8)) return false;
+        float p[2];
+        memcpy(p, (const void*)va, 8);
+        p[0] = p[0] * c[8] + c[0], p[1] = p[1] * c[9] + c[1];
+        e[0] = std::min(e[0], p[0]), e[1] = std::max(e[1], p[0]), e[2] = std::min(e[2], p[1]), e[3] = std::max(e[3], p[1]);
+    }
+    const float h = e[3] - e[2];
+    return e[0] <= -0.995f && e[1] >= 0.995f && h >= 0.05f && h <= 0.4f && (e[3] >= 0.995f || e[2] <= -0.995f);
 }
 
 // RECOMP_SKIP=motif1,motif2 (diagnostic) : ignore les dessins et calculs dont l'étiquette du programme
@@ -7306,6 +7410,7 @@ void draw_verrouille(const DrawCall& d, DrawTimer& dtm) {
             return;
         }
     }
+    if (hud::bandes_coupees() && bande_cinematique(s, d, pp->label)) return;
     const nvn::ProgramInfo& prog = *pp;
     // cibles
     Image* rts[8] = {};
@@ -9127,6 +9232,7 @@ bool present(uint64_t texkey, uint64_t frame, const int32_t* crop) {
             else dh = (int)((int64_t)W * ch / cw);
         }
         const int dx = (W - dw) / 2, dy = (H - dh) / 2;
+        hud::image_du_jeu(dx, dy, dw, dh);
         if (dw != W || dh != H) {
             VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
             vkCmdClearColorImage(g.cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &ib.subresourceRange);
@@ -9157,6 +9263,7 @@ bool present(uint64_t texkey, uint64_t frame, const int32_t* crop) {
     // Menu en jeu (menu.h, F1), compteur d'images : par-dessus l'image du jeu, à la taille de la fenêtre. L'image
     // d'écran est en TRANSFER_DST_OPTIMAL avant et après ; rien n'est enregistré quand rien ne se montre.
     if (have) menu::vk::presenter(g.cb, idx, g.scext.width, g.scext.height);
+    ecran_copier(dst);
     ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     ib.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     ib.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
