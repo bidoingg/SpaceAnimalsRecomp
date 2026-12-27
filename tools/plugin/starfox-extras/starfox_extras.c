@@ -336,7 +336,7 @@ static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_PIVOT] = {0xc105c82, 0xc0a016},        // pivot_position (vec3)
     [P_A_PIVOT] = {0xc121516, 0x602510},      // has_pivot_transform (booléen ; ce nom n'est pas dans main, et il ne sert qu'aux erreurs)
     // de la caméra de l'Arwing (cockpit.h) ; leurs noms non plus :
-    [P_OEIL] = {0xc121516, 0xc07010},         // l'œil du pilote dans le décor, sans les secousses (vec3, +0xa8)
+    [P_OEIL] = {0xc121516, 0xc07010},         // le vaisseau dans le décor, d'où elle se place (vec3, +0xa8) : l'œil du pilote est à (-45.5, 0, 10) de là
     [P_OEIL_Q] = {0xc121516, 0xe15426},       // sa rotation (vec4, +0x18c)
 };
 enum { VARIABLE_VITESSE = 0xc1a6953, TYPE_ENNEMI = 0xc1bb2d2 };   // « sim.speed_factor », « enemy_base.vscript »

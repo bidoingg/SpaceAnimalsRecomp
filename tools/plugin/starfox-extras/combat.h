@@ -25,6 +25,7 @@ typedef struct {        // publié par le réticule du joueur
     Verrou v;
     Voie voie;          // vers la cible, ou à côté de ce qui gêne
     V3 axe;             // la ligne du réticule
+    float vie;          // de la cible, de 0 à 1 ; -1 : inconnue
     Suite cible, reticule;
 } Vise;
 typedef struct {        // publié par le vaisseau du joueur
@@ -98,6 +99,17 @@ static int oeil_pilote(SarCpu *c, uint64_t vm, uint64_t vaisseau, Q4 *q) {
     if (!est_type(cam, TYPE_CAMERA) || !(lire_o(cam + 0xe9) & 1)) return 0;
     memcpy(q, sar_guest_ptr(cam + 0x18c), sizeof *q);
     return fabsf(q->x * q->x + q->y * q->y + q->z * q->z + q->w * q->w - 1) < 0.02f;
+}
+// Sa vie, de 0 à 1 : le plus que l'on en ait vu est plein, même si elle a été lâchée entre-temps ; -1 : inconnue. Un seul fil.
+static float vie_de(const Verrou *v) {
+    static struct { Cle cle; int boite, max; } vues[48];   // d'un boss pris en entier, c'est la vie de la partie visée
+    static unsigned n;
+    if (v->vie_max <= 0 || v->vie < 0) return -1;
+    unsigned k = 0;
+    while (k < 48 && !(vues[k].max && vues[k].boite == v->boite && meme_cle(vues[k].cle, v->cle))) k++;
+    if (k == 48) k = n++ % 48, vues[k].cle = v->cle, vues[k].boite = v->boite, vues[k].max = v->vie_max;
+    if (v->vie > vues[k].max) vues[k].max = v->vie;
+    return (float)v->vie / (float)vues[k].max;
 }
 // Où montrer la cible : son point visé et sa taille à l'écran, ou de quel côté elle est.
 static Endroit montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Verrou *v, const Axe *a) {
@@ -202,7 +214,7 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
             api->log("check target life: part %d, %d -> %d%s", v.cle.partie, etait.vie, v.vie, v.ferme ? ", closed" : v.bombe ? ", bombs only" : "");
         const int cherche = voulu && !v.actif;
         if (cherche && !s.cherche) s.depuis = ns;
-        s.v = v, s.cherche = cherche, s.seul = seul;
+        s.v = v, s.vie = v.actif ? vie_de(&v) : -1, s.cherche = cherche, s.seul = seul;
         s.atteint = v.actif && !v.ferme && !v.bombe && !v.cachee && v.dist - v.rayon < portee_laser(&w) && v.angle <= (float)reglage(R_FLECHIR) + 1;
         if (!v.actif || seul || !n || fait != V_RIEN) ecart = (Ecart){0};
         const int tenue = v.actif && !seul;
@@ -680,8 +692,8 @@ static void dessiner_cible(const SarHudCanvas *c, Toile *t, const Vise *s, float
             const float d = 5 * u, losange[8] = {x, y - d, x + d, y, x, y + d, x - d, y};
             t->convexe(t, losange, 4, col);
         }
-        if (s->v.vie_max > 0 && s->v.vie > 0)
-            jauge(t, x, y + r + 13 * u, borne(2 * r, 44 * u, 150 * u), 4 * u, (float)s->v.vie / (float)s->v.vie_max, col, couleur(0, alpha * 0.5f));
+        if (s->v.actif && s->vie > 0)
+            jauge(t, x, y + r + 13 * u, borne(2 * r, 44 * u, 150 * u), 4 * u, s->vie, col, couleur(0, alpha * 0.5f));
     } else if (!s->seul) {   // hors de l'image : une flèche autour du réticule
         const float ax = e.ax, ay = e.ay, x = rx + ax * 104 * u, y = ry + ay * 104 * u, l = 20 * u, d = 13 * u;
         for (int passe = 0; passe < 2; passe++) {

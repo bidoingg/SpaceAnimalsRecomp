@@ -210,7 +210,7 @@ static uint32_t champ_ecrit(uint64_t cle) {
 }
 // Ce qu'un script écrit reste d'abord dans une copie : le moteur la voit aussitôt, l'objet n'est à jour qu'à la phase suivante
 static struct { uint64_t cam; Q4 q; V3 o; } g_copie;   // de la caméra du cockpit
-static void valider(void) {
+static inline void valider(void) {
     if (g_copie.cam) memcpy((void *)(uintptr_t)(g_copie.cam + 0x18c), &g_copie.q, 16), memcpy((void *)(uintptr_t)(g_copie.cam + 0xa8), &g_copie.o, 12);
     g_copie.cam = 0;
 }

@@ -56,7 +56,7 @@ static void panneaux(SarCpu *c, uint64_t vm, int caches, uint64_t redire, uint64
     static int avant;
     static uint64_t quand;
     static const int8_t nos[] = {0, 6, 8};
-    if (!g_panneaux_surs || g_sans & SANS_PANNEAUX) return;
+    if (!g_panneaux_surs) return;
     const int encore = redire && caches && ns - quand > redire;
     if (caches == avant && !encore) return;
     for (int i = 0; i < 3; i++) {
@@ -219,19 +219,6 @@ static const char *nom_cible(uint64_t o) {
     }
     return x > X_RIEN && x < (int)(sizeof noms / sizeof *noms) && noms[x] ? noms[x] : "ENEMY";
 }
-// Sa vie, de 0 à 1 : le plus que l'on en ait vu est plein, même si elle a été lâchée entre-temps ; -1 : inconnue
-static float vie_de(const Verrou *v, uint64_t o) {
-    static struct { Cle cle; int max; } vues[48];
-    static unsigned n;
-    if (v->vie_max <= 0 || v->vie < 0) return -1;
-    unsigned k = 0;
-    while (k < 48 && !(vues[k].max && meme_cle(vues[k].cle, v->cle))) k++;
-    if (k == 48) k = n++ % 48, vues[k].cle = v->cle, vues[k].max = v->vie_max;
-    const int plein = o && v->cle.partie == TOUT_LE_BOSS ? lire_i(o + 0x360) : 0;   // ce que la barre du jeu compte
-    if (plein > vues[k].max && plein < 100000) vues[k].max = plein;
-    if (v->vie > vues[k].max) vues[k].max = v->vie;
-    return (float)v->vie / (float)vues[k].max;
-}
 // Ses boîtes de collision, là où elles sont et comme elles sont tournées, vues du vaisseau : l'axe du réticule est devant, et le
 // haut est celui du cockpit (navire : sa rotation), où ce dessin est posé.
 static int relever_fils(SarCpu *c, uint64_t vm, const Verrou *v, V3 axe, Q4 navire, Fil *sortie) {
@@ -325,6 +312,7 @@ static void cockpit_etape(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, uint
         const int option = cockpit_voulu() && reglage(R_COCKPIT) && !a_plusieurs(ns / 1000000u);
         if (!option || (lui && !(lire_o(lui + 0xdf) & 1 || lire_i(lui + 0x38) == 7 || (v && lire_o(v + 0x218) & 1)))) caches = 0;
     }
+    if (g_sans & SANS_PANNEAUX) caches = 0;
     // Une caméra dirigée les remontre tous en finissant : au retour, le redire aussitôt.
     static uint64_t retour;
     static int ecrans_avant;
@@ -395,7 +383,7 @@ static void cockpit_etape(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, uint
         i.approche += 0.1f * ((dist - v->dist) / ETAPE - i.approche), dist = v->dist;
         i.age = (float)(etape - depuis) * ETAPE;
         i.atteint = s.atteint, i.ferme = v->ferme, i.bombe = v->bombe, i.cachee = v->cachee != 0, i.partie = v->cle.partie == TOUT_LE_BOSS ? -1 : v->cle.partie;
-        i.dist = v->dist, i.a_portee = v->dist / fmaxf(portee_laser(&w), 1), i.vie = vie_de(v, o);
+        i.dist = v->dist, i.a_portee = fmaxf(v->dist - v->rayon, 0) / fmaxf(portee_laser(&w), 1), i.vie = s.vie;
         if (o) snprintf(i.quoi, sizeof i.quoi, "%s", nom_cible(o));
     } else i.nfils = 0, i.vie = -1, i.partie = -1;
     if (vise && reglage(R_VISEUR) && (!i.verrou || etape % 2 == 0)) {
@@ -433,7 +421,8 @@ static void cockpit_etape(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, uint
 // Le cockpit et la caméra tournent avec le vaisseau, elle un peu après lui, et les secousses la penchent : une ou deux dizaines de
 // pixels, davantage si l'option du jeu qui la fait pencher est coupée. Il suffit de la rotation de l'un vers l'autre.
 typedef struct { uint64_t ns; Q4 q; float champ; int dedans; V3 o; } Pose_vue;   // o : de combien une secousse déplace l'œil
-static Pose_vue g_poses[3];   // sous g_mx : les trois dernières étapes, la plus récente à la fin
+enum { POSES = 6, ICI = POSES - 1 };   // assez pour le plus grand retard de l'image (60 ms)
+static Pose_vue g_poses[POSES];   // sous g_mx : les dernières étapes, la plus récente à la fin (ICI)
 static struct { uint64_t ns; V3 e; } g_tonneau;       // sous g_mx : de combien l'intérieur détaillé s'écarte de l'œil, en tonneau
 static _Atomic uint64_t g_cam_joueur;                // la fiche de l'objet qui la mène
 
@@ -449,6 +438,19 @@ static int rotation(SarCpu *c, uint64_t vm, uint64_t fiche, Q4 *q) {   // de l'e
     return r.o[16] == 7 && fabsf(q_scalaire(*q, *q) - 1) < 0.02f;
 }
 
+// (essais) Jusqu'où cockpit_place est allée, quand cela change : rien de tout cela ne se voit autrement, sinon par des instruments à côté.
+static uint64_t g_place_ns;   // la dernière fois que le vaisseau était celui du joueur
+static void dire_place(int vu, int un_autre) {
+    static int avant = -1, dites;
+    const uint64_t ns = maintenant_ns();
+    if (!g_place_ns) g_place_ns = ns;
+    if (un_autre && ns - g_place_ns < 2000000000u) return;   // celui d'un équipier ; mais aucun n'est celui du joueur ?
+    if (vu == avant || (un_autre && avant >= 1 << 10) || dites >= 80) return;
+    avant = vu, dites++;
+    if (un_autre) api->log("cockpit: place: no controller leads to the player's own ship (this one: %s)", vu & 1 << 10 ? "another ship's state" : "no state");
+    else api->log("cockpit: place: camera inside %d, view inside %d, camera script %d, ship model %d, its rotation %d, the eye's %d, camera named %d, found %d, drawn %d %d", vu & 1, vu >> 1 & 1, vu >> 2 & 1,
+                  vu >> 3 & 1, vu >> 4 & 1, vu >> 5 & 1, vu >> 6 & 1, vu >> 7 & 1, vu >> 8 & 1, vu >> 9 & 1);
+}
 // Avant que l'Arwing vole : la caméra de cette étape sera-t-elle à l'œil du pilote ? Elle suit ce que le jeu a noté à la précédente.
 static int cockpit_dedans(SarCpu *c, uint64_t vm, uint64_t moi) {
     const uint64_t cam = objet_lie(c, vm, moi, 0x130, NULL);
@@ -458,7 +460,11 @@ static int cockpit_dedans(SarCpu *c, uint64_t vm, uint64_t moi) {
 static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans) {
     uint64_t fiche = 0, modele = 0;
     const uint64_t etat = objet_lie(c, vm, moi, 0xa0, &fiche);
-    if (!etat || fiche != atomic_load(&g_etat_joueur)) return;
+    if (!etat || fiche != atomic_load(&g_etat_joueur)) {
+        if (g_trace && atomic_load(&g_etat_joueur)) dire_place(etat ? 1 << 10 : 1 << 11, 1);
+        return;
+    }
+    g_place_ns = maintenant_ns();
     Valeur v;
     moteur(c, F_TEMPS, vm, NULL, &v);
     if (!(reel(&v) > 0)) return;   // il n'a pas bougé
@@ -467,12 +473,14 @@ static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans) {
     atomic_store(&g_cam_joueur, cam ? fiche_du(&vcam) : 0);
     Pose_vue p = {.ns = maintenant_ns(), .q = {0, 0, 0, 1}, .champ = 45, .dedans = dedans && vue_interieure(etat, cam)};
     uint64_t camera = 0;
+    int vu = dedans | vue_interieure(etat, cam) << 1 | (cam != 0) << 2;   // (essais) jusqu'où l'on est allé
     Q4 q = {0, 0, 0, 1}, oeil_q;
-    if (p.dedans && objet_lie(c, vm, moi, 0x298, &modele) && rotation(c, vm, modele, &q)) {
+    if (p.dedans && objet_lie(c, vm, moi, 0x298, &modele) && (vu |= 1 << 3, 1) && rotation(c, vm, modele, &q)) {
+        vu |= 1 << 4;
         // Ce que le script vient d'écrire n'est encore que dans la copie de ce fil : seul le moteur le voit. Il y manque les secousses.
         propriete(c, vm, &vcam, P_OEIL_Q, &v);
         memcpy(&oeil_q, v.o, sizeof oeil_q);
-        if (v.o[16] == 7 && fabsf(q_scalaire(oeil_q, oeil_q) - 1) < 0.02f) p.q = q_fois(q_inverse(oeil_q), q);
+        if (v.o[16] == 7 && fabsf(q_scalaire(oeil_q, oeil_q) - 1) < 0.02f) p.q = q_fois(q_inverse(oeil_q), q), vu |= 1 << 5;
         // En tonneau, le vaisseau tourne autour d'un axe qui passe sous lui, l'œil du pilote non : de combien l'intérieur s'en écarterait.
         V3 oeil_v, ici;
         propriete(c, vm, &vcam, P_OEIL, &v);
@@ -486,19 +494,22 @@ static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans) {
         const uint64_t constantes = lire64(cam + 0x30);
         if (bonne(constantes)) {
             memcpy(&v, sar_guest_ptr(constantes + 0x48), sizeof v);
-            if (v.o[16] == 0x12 && resoudre(c, vm, cam, &v)) camera = fiche_du(&v);
+            vu |= (v.o[16] == 0x12) << 6;
+            const uint64_t o = v.o[16] == 0x12 && resoudre(c, vm, cam, &v) ? objet_du(&v) : 0;
+            if (o) camera = fiche_du(&v), vu |= 1 << 7 | (lire_o(o + 0x60) & 1) << 8 | (lire_o(o + 0x70) & 1) << 9;
         }
     }
+    if (g_trace) dire_place(vu, 0);
     prendre();
-    g_poses[0] = g_poses[1], g_poses[1] = g_poses[2];
-    if (q_scalaire(p.q, g_poses[1].q) < 0) p.q = (Q4){-p.q.x, -p.q.y, -p.q.z, -p.q.w};
-    g_poses[2] = p, g_navire.camera = camera, g_navire.q = q;
+    memmove(g_poses, g_poses + 1, ICI * sizeof *g_poses);
+    if (q_scalaire(p.q, g_poses[ICI - 1].q) < 0) p.q = (Q4){-p.q.x, -p.q.y, -p.q.z, -p.q.w};
+    g_poses[ICI] = p, g_navire.camera = camera, g_navire.q = q;
     rendre();
 }
 // La caméra du jeu se dessine (local_projection_camera, draw) : sa place exacte, secousses comprises, remplace celle du script.
 static void sur_camera(SarCpu *c) {
     uint64_t vm, camera, garde[31];
-    Q4 navire, q;
+    Q4 navire, q = {0, 0, 0, 1};
     const uint64_t moi = instance(c->x[0], &vm);
     prendre();
     camera = g_navire.camera, navire = g_navire.q;
@@ -506,15 +517,16 @@ static void sur_camera(SarCpu *c) {
     if (moi && camera && !(g_sans & SANS_CAMERA) && cockpit_voulu() && lire64(moi + 8) == camera && lire_o(moi + 0x60) & 1 && lire_o(moi + 0x70) & 1) {
         memcpy(garde, c->x, sizeof garde);
         const float champ = lire_f(moi + 0x44);
-        const V3 e = q_tourner(q_inverse(navire), lire_v(moi + 0x74));   // l'œil, vu du vaisseau : toujours là, ou ce n'est pas elle
-        const int bon = norme(moins(e, v3(-45.5f, 0, 10))) < 0.5f && champ > 10 && champ < 120 && rotation(c, vm, camera, &q);
+        const V3 attendu = v3(-45.5f, 0, 10), e = q_tourner(q_inverse(navire), lire_v(moi + 0x74));   // l'œil, vu du vaisseau : toujours là, ou ce n'est pas elle
+        const int bon = norme(moins(e, attendu)) < 0.5f && champ > 10 && champ < 120 && rotation(c, vm, camera, &q);
         Q4 script = {0};
         V3 o = v3(0, 0, 0), ici;
         if (bon) {
             q = q_fois(q_inverse(q), navire);
-            // le décor, et l'intérieur détaillé avec lui, sont vus de l'œil déplacé par les secousses ; le cockpit du jeu, non
+            // le décor, et l'intérieur détaillé avec lui, sont vus de l'œil déplacé par les secousses ; le cockpit du jeu, non.
+            // +0xa8 : le vaisseau, d'où le script a placé la caméra, qui porte les secousses
             const uint64_t f = atomic_load(&g_cam_joueur), cam = bonne(f) ? objet_de(f, lire_i(f + 0x40)) : 0;
-            if (est_type(cam, TYPE_CAMERA) && position(c, vm, entite_de(camera), &ici)) o = q_tourner(q_inverse(navire), moins(ici, lire_v(cam + 0xa8)));
+            if (est_type(cam, TYPE_CAMERA) && position(c, vm, entite_de(camera), &ici)) o = moins(q_tourner(q_inverse(navire), moins(ici, lire_v(cam + 0xa8))), attendu);
             const V3 brut = o;
             if (!(norme(o) < 6 && norme(o) > 0.05f)) o = v3(0, 0, 0);   // plus : ces deux places ne sont pas de la même étape ; moins : loin dans le niveau, un réel n'est pas plus fin
             if (g_trace) {
@@ -525,12 +537,13 @@ static void sur_camera(SarCpu *c) {
             }
             prendre();
             if (g_navire.camera == camera) {
-                script = g_poses[2].q;
-                if (q_scalaire(q, g_poses[1].q) < 0) q = (Q4){-q.x, -q.y, -q.z, -q.w};
-                g_poses[2].q = q, g_poses[2].champ = champ, g_poses[2].o = o, g_navire.camera = 0;   // une fois par étape
+                script = g_poses[ICI].q;
+                if (q_scalaire(q, g_poses[ICI - 1].q) < 0) q = (Q4){-q.x, -q.y, -q.z, -q.w};
+                g_poses[ICI].q = q, g_poses[ICI].champ = champ, g_poses[ICI].o = o, g_navire.camera = 0;   // une fois par étape
             }
             rendre();
         }
+        if (!bon) q = (Q4){0, 0, 0, 1};
         if (g_trace) {
             static uint64_t dernier;
             static unsigned n, refus;
@@ -547,18 +560,17 @@ static void sur_camera(SarCpu *c) {
     api->call_original(c);
 }
 // La place à montrer maintenant. Les valeurs d'une étape décrivent l'état qui la suit, et l'image a une étape de retard, plus le
-// temps de la fabriquer : elle glisse de l'avant-dernière à la dernière (voir suite_lire, qui décrit l'état d'avant). 0 : dehors.
-static int pose_lire(const Pose_vue p[3], uint64_t t, Q4 *q, float *champ, V3 *o) {
-    const uint64_t pas = p[2].ns - p[1].ns;
-    if (!frais(t, p[2].ns)) return 0;
-    const Pose_vue *a = &p[1], *b = &p[1];
+// temps de la fabriquer : elle glisse de l'avant-dernière à la dernière (voir suite_lire, qui décrit l'état d'avant), ou entre
+// deux plus anciennes si l'image tarde. 0 : dehors.
+static int pose_lire(const Pose_vue p[POSES], uint64_t t, Q4 *q, float *champ, V3 *o) {
+    if (!frais(t, p[ICI].ns)) return 0;
+    const int64_t u = (int64_t)t - g_retard_image;
+    int i = ICI;
+    while (i > 1 && u < (int64_t)p[i].ns && p[i - 2].ns) i--;
+    const Pose_vue *a = &p[i - 1], *b = a;
+    const uint64_t pas = p[i].ns - a->ns;
     float k = 0;
-    if (p[1].ns && pas && pas < 250000000u) {
-        k = borne((float)((int64_t)(t - p[2].ns) - g_retard_image) / (float)pas, -1, 1);
-        if (k > 0) b = &p[2];
-        else if (p[0].ns) a = &p[0], k += 1;
-        else k = 0;
-    }
+    if (a->ns && pas && pas < 250000000u) b = &p[i], k = borne((float)(u - (int64_t)b->ns) / (float)pas, 0, 1);
     if (!b->dedans) return 0;      // il en sort : aussitôt
     if (!a->dedans) a = b;         // il y entre : la caméra y est d'un coup
     const Q4 r = {a->q.x + (b->q.x - a->q.x) * k, a->q.y + (b->q.y - a->q.y) * k, a->q.z + (b->q.z - a->q.z) * k, a->q.w + (b->q.w - a->q.w) * k};
@@ -614,6 +626,12 @@ static void sur_modeles(SarCpu *c) {
     for (int k = 0; k < 2 && bons; k++) memcpy(&m[k], sar_guest_ptr(l.valeurs + 24u * (uint32_t)k), sizeof m[k]), bons = m[k].o[16] == 0x12 && resoudre(c, vm, moi, &m[k]) && objet_du(&m[k]);
     memcpy(c->x, garde, sizeof garde);
     api->call_original(c);
+    if (g_trace) {
+        static int avant = -1, dites;
+        const int k = l.n << 16 | m[0].o[16] << 8 | m[1].o[16];
+        if (!bons && k != avant && dites < 20) avant = k, dites++, api->log("cockpit: models: not read (%d in the list, kinds %02x and %02x)", l.n, m[0].o[16], m[1].o[16]);
+        else if (bons) avant = -1;
+    }
     if (!bons) return;
     memcpy(garde, c->x, sizeof garde);
     propriete(c, vm, &m[1], P_VISIBLE, &v);
@@ -725,10 +743,10 @@ static void sur_lampes(SarCpu *c) {   // arwing_relative_cockpit, tick
     static atomic_int noir;
     sur_matieres(c, hud && reglage(R_COCKPIT) ? atomic_load(&g_noir) : 0, &fait, &noir, F_LUMIERE, F_SANS_LUMIERE, 0);
 }
-static void sur_corps(SarCpu *c) {    // arwing_model, late_tick
+static void sur_corps(SarCpu *c) {    // arwing_model, late_tick ; en pause, l'option éteinte, il reste montré : ses matières aussi
     static _Atomic uint64_t fait;
     static atomic_int noir;
-    sur_matieres(c, hud && reglage(R_INTERIEUR) ? atomic_load(&g_fiche_corps) : 0, &fait, &noir, F_LUMIERE_CORPS, F_SANS_LUMIERE_CORPS, 1);
+    sur_matieres(c, atomic_load(&g_fiche_corps), &fait, &noir, F_LUMIERE_CORPS, F_SANS_LUMIERE_CORPS, 1);
 }
 
 // ------------------------------------------------------------------------------------------------------------------ à l'écran
@@ -738,7 +756,7 @@ static void cockpit_dessiner(const SarHudCanvas *c, const Montre *m, uint64_t ns
     static uint64_t avant;
     static float allume, milieu;
     const float dt = avant ? borne((float)(ns - avant) * 1e-9f, 0, 0.1f) : 0;
-    Pose_vue p[3];
+    Pose_vue p[POSES];
     Vue v = kVueDuJeu;
     avant = ns;
     prendre();
@@ -747,7 +765,7 @@ static void cockpit_dessiner(const SarHudCanvas *c, const Montre *m, uint64_t ns
     memcpy(p, g_poses, sizeof p);
     v.pivot = g_modele.pivot, v.corps = g_modele.corps;
     rendre();
-    if (!cockpit_voulu() || !frais(ns, quand) || (p[2].ns && !pose_lire(p, ns, &v.q, &v.champ, &v.ecart))) {
+    if (!cockpit_voulu() || !frais(ns, quand) || (p[ICI].ns && !pose_lire(p, ns, &v.q, &v.champ, &v.ecart))) {
         allume = 0;
         return;
     }
