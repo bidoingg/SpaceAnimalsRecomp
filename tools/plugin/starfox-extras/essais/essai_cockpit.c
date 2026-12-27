@@ -50,6 +50,7 @@ static void dedans(void) {
     g_cam_o = simple(TYPE_CAMERA, "arwing_player_camera"), g_lentille_o = composant(g_ent_lentille, type_de(0x10ca1, "local_projection_camera", 0, NULL));
     refer(g_vaisseau_o + 0x130, g_cam_o), refer((uint8_t *)(uintptr_t)EC(g_cam_o + 0x30, uint64_t) + 0x48, g_lentille_o);
     g_cam_o[0xe9] = 1;
+    EC(g_lentille_o + 0x4c, float) = 25, EC(g_lentille_o + 0x50, float) = 5000;
     EC(g_lentille_o + 0x44, float) = 45, g_lentille_o[0x60] = g_lentille_o[0x70] = 1, poser_v(g_lentille_o + 0x74, v3(-45.5f, 0, 10));
     // les modèles
     g_corps_o = composant(g_ent_modele, type_de(0xa4714d, "arwing_model", 0, NULL)), g_verriere_o = composant(g_ent_modele, type_de(0xc0c4b17, "arwing_relative_cockpit", 0, NULL));
@@ -98,7 +99,13 @@ static void original_choix(SarCpu *c) {
     g_verriere_o[0x54] = (uint8_t)vu, g_corps_o[0x54] = (uint8_t)!vu;
 }
 static void voler_cockpit(void) { appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol_cockpit), valider(); }
-static void original_lentille(SarCpu *c) { (void)c; g_lentille_ns++; }
+static float g_plans[2];   // les plans proche et lointain avec lesquels la caméra se dessine ; 0 : ceux du niveau
+static void original_lentille(SarCpu *c) {
+    (void)c;
+    g_lentille_ns++;
+    for (int k = 0; k < 2; k++) g_plans[k] = g_lentille_o[0x62] & 1 ? EC(g_lentille_o + 0x4c + 4 * k, float) : 0;
+}
+static int plans_rendus(void) { return EC(g_lentille_o + 0x4c, float) == 25 && EC(g_lentille_o + 0x50, float) == 5000 && !g_lentille_o[0x62]; }
 static void etapes_cockpit(int n, Mains m) {
     for (int k = 0; k < n; k++) {
         SarPad p = {.size = sizeof p, .buttons = m.boutons, .rx = m.rx, .ry = m.ry};
@@ -506,16 +513,22 @@ static void essai_modeles(void) {
     etapes_cockpit(3, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f && fabsf(pivot_de(g_corps_o).x - 1) < 0.01f, "l'intérieur du vaisseau : pivot (%f, %f, %f)", pivot_de(g_corps_o).x, pivot_de(g_corps_o).y, pivot_de(g_corps_o).z);
     VOIR(EC(g_corps_o + 0x48, int32_t) == 0, "le niveau le plus fin");
+    VOIR(g_plans[0] == 1 && g_plans[1] == 0 && plans_rendus(), "vu de près : de %f à %f", g_plans[0], g_plans[1]);
+    g_lentille_o[0x62] = 1;
+    etapes_cockpit(1, kRien);
+    VOIR(g_plans[0] == 1 && g_plans[1] == 5000 && g_lentille_o[0x62] == 1 && EC(g_lentille_o + 0x4c, float) == 25, "le plan lointain qu'elle avait : %f", g_plans[1]);
+    g_lentille_o[0x62] = 0;
     VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.7f) < 1e-5f && lumieres_n(g_corps_o) == 18 && lumiere_dite(g_corps_o, "veh_cin_arwing_glass opacity", 0, 0), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
     g_pause = 1;
     etapes_cockpit(10, kRien);
-    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f, "en pause aussi");
+    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f && g_plans[0] == 1, "en pause aussi");
     regler(R_INTERIEUR, 0);   // coupé en pause : il reste montré, avec ses matières, puis tout est rendu ensemble
     etapes_cockpit(3, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && lumieres_n(g_corps_o) == 18, "coupé en pause : %d", lumieres_n(g_corps_o));
     g_pause = 0;
     etapes_cockpit(2, kRien);
     VOIR(!g_corps_o[0x54] && g_verriere_o[0x54] && !lumieres_n(g_corps_o) && lumieres_n(g_verriere_o) == 16, "puis rendu : %d %d", lumieres_n(g_corps_o), lumieres_n(g_verriere_o));
+    VOIR(g_plans[0] == 0 && plans_rendus(), "et la caméra aussi : %f", g_plans[0]);
     regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
     // en tonneau, l'axe est sous le vaisseau : son modèle s'écarte de l'œil, le pivot le ramène
@@ -533,6 +546,7 @@ static void essai_modeles(void) {
     EC(g_etat_o + 0x7c, int32_t) = 0;
     etapes_cockpit(2, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && !g_corps_o[0x5d] && norme(pivot_de(g_corps_o)) == 0 && norme(moins(pivot_de(g_verriere_o), v3(1, 0, 0))) == 0 && EC(g_corps_o + 0x48, int32_t) == -1, "dehors : les modèles du jeu, à leur place");
+    VOIR(g_plans[0] == 0 && plans_rendus(), "et la caméra du jeu : %f", g_plans[0]);
     VOIR(!lumieres_n(g_corps_o) && !lumieres_n(g_verriere_o), "et leurs lumières : %d %d", lumieres_n(g_corps_o), lumieres_n(g_verriere_o));
     // dedans de nouveau, puis l'option coupée en vol
     EC(g_etat_o + 0x7c, int32_t) = 1;
@@ -547,7 +561,7 @@ static void essai_modeles(void) {
     // l'intérieur seul : il garde ses propres écrans
     regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
-    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2 && fabsf(pivot_de(g_corps_o).z - 1.8f) < 0.01f, "l'intérieur seul : %d", lumieres_n(g_corps_o));
+    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2 && fabsf(pivot_de(g_corps_o).z - 1.8f) < 0.01f && g_plans[0] == 1, "l'intérieur seul : %d", lumieres_n(g_corps_o));
     // seul lui aussi, il suit l'œil en tonneau
     g_q_vaisseau = q_autour(v3(1, 0, 0), 90), g_ecart_modele = ecart;
     etapes_cockpit(1, kRien);

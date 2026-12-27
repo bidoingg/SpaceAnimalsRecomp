@@ -23,6 +23,10 @@ static int g_modeles_surs, g_panneaux_surs;                // les fonctions du j
 static _Atomic int g_sans;                                 // (essais) RECOMP_EXTRAS_COCKPIT : ce que l'on laisse de côté
 enum { SANS_PANNEAUX = 1, SANS_NOIR = 2, SANS_CAMERA = 4 };
 
+static _Atomic uint64_t g_noir, g_fiche_corps;   // l'empreinte du cockpit dont les écrans s'éteignent ; celle du vaisseau vu de l'intérieur
+static _Atomic uint64_t g_lentille;               // celle de la caméra qui est à l'œil du pilote
+static uint64_t jeton(uint64_t fiche) { return bonne(fiche) ? fiche >> 3 << 24 ^ ((uint32_t)lire_i(fiche + 0x40) & 0xffffff) : 0; }   // une fiche resservie n'est plus la même
+
 static float reel(const Valeur *v) {   // un réel des scripts
     float x;
     memcpy(&x, v->o, sizeof x);
@@ -514,11 +518,33 @@ static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans) {
         }
     }
     if (g_trace) dire_place(vu, 0);
+    atomic_store(&g_lentille, jeton(camera));
     prendre();
     memmove(g_poses, g_poses + 1, ICI * sizeof *g_poses);
     if (q_scalaire(p.q, g_poses[ICI - 1].q) < 0) p.q = (Q4){-p.q.x, -p.q.y, -p.q.z, -p.q.w};
     g_poses[ICI] = p, g_navire.camera = camera, g_navire.q = q;
     rendre();
+}
+// L'intérieur des cinématiques est à une dizaine d'unités de l'œil, et le jeu coupe ce qui est plus près que son plan proche : le
+// cockpit du jeu y échappe (il a sa propre projection), pas lui. Le temps que cette caméra se dessine, le sien passe à une unité.
+// 0 : le jeu y met celui de tout le niveau (0xb5548a0), comme pour le plan lointain.
+static void dessiner_de_pres(SarCpu *c, uint64_t vm, uint64_t moi) {
+    float plans[2];
+    uint8_t *const siens = sar_guest_ptr(moi + 0x62);
+    const uint8_t avant = *siens;
+    const float pres[2] = {1, avant & 1 ? lire_f(moi + 0x50) : 0};
+    if (g_trace) {
+        static uint64_t dernier;
+        const uint64_t ns = maintenant_ns(), app = lire64(vm + 0x30), p = bonne(app) ? lire64(app + 0x1af0) : 0;
+        if (ns - dernier > 5000000000u) {
+            api->log("cockpit camera: near plane 1; its own (%d) %.2f to %.0f, the level's %.2f to %.0f", avant, lire_f(moi + 0x4c), lire_f(moi + 0x50), bonne(p) ? lire_f(p + 0x840d90) : 0, bonne(p) ? lire_f(p + 0x840d94) : 0);
+            dernier = ns;
+        }
+    }
+    memcpy(plans, sar_guest_ptr(moi + 0x4c), sizeof plans);
+    memcpy(sar_guest_ptr(moi + 0x4c), pres, sizeof pres), *siens = 1;
+    api->call_original(c);
+    memcpy(sar_guest_ptr(moi + 0x4c), plans, sizeof plans), *siens = avant;
 }
 // La caméra du jeu se dessine (local_projection_camera, draw) : sa place exacte, secousses comprises, remplace celle du script.
 static void sur_camera(SarCpu *c) {
@@ -571,7 +597,8 @@ static void sur_camera(SarCpu *c) {
         }
         memcpy(c->x, garde, sizeof garde);
     }
-    api->call_original(c);
+    if (moi && atomic_load(&g_fiche_corps) && atomic_load(&g_lentille) == jeton(lire64(moi + 8))) dessiner_de_pres(c, vm, moi);
+    else api->call_original(c);
 }
 // La place à montrer maintenant. Les valeurs d'une étape décrivent l'état qui la suit, et l'image a une étape de retard, plus le
 // temps de la fabriquer : elle glisse de l'avant-dernière à la dernière (voir suite_lire, qui décrit l'état d'avant), ou entre
@@ -599,8 +626,6 @@ static int pose_lire(const Pose_vue p[POSES], uint64_t t, Q4 *q, float *champ, V
 // arwing_reflect_cockpit choisit à chaque étape lequel des deux modèles se voit : le vaisseau, ou le cockpit. Ici, juste après
 // lui : le tableau de bord remonté, pour que ses écrans soient dans l'image ; ou, à la place du cockpit, le vaisseau lui-même, dont
 // l'intérieur est plus détaillé (fait pour les cinématiques) et entoure la même caméra. Le jeu retrouve tout comme il l'a laissé.
-static _Atomic uint64_t g_noir, g_fiche_corps;   // l'empreinte du cockpit dont les écrans s'éteignent ; celle du vaisseau vu de l'intérieur
-static uint64_t jeton(uint64_t fiche) { return bonne(fiche) ? fiche >> 3 << 24 ^ ((uint32_t)lire_i(fiche + 0x40) & 0xffffff) : 0; }   // une fiche resservie n'est plus la même
 
 static void ecrire_booleen(SarCpu *c, uint64_t vm, const Valeur *m, int p, int oui) {
     const Valeur v = valeur(3, &oui, 1);
