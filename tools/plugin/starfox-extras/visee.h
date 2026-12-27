@@ -419,7 +419,8 @@ static inline V3 vers(float lacet, float tangage) {   // l'inverse de lacet_de e
     return v3(cosf(tangage / DEG) * cosf(lacet / DEG), cosf(tangage / DEG) * sinf(lacet / DEG), sinf(tangage / DEG));
 }
 // Les détours essayés quand la voie est prise, en degrés à côté de la cible
-static const float kDetours[][2] = {{6, 0}, {-6, 0}, {0, 6}, {0, -6}, {12, 0}, {-12, 0}, {0, 12}, {9, 9}, {-9, 9}, {0, -12}, {18, 0}, {-18, 0}, {0, 18}, {14, 14}, {-14, 14}, {26, 0}, {-26, 0}, {0, 26}, {0, -20}, {34, 0}, {-34, 0}, {42, 0}, {-42, 0}, {0, 34}, {0, -32}};
+static const float kDetours[][2] = {{6, 0}, {-6, 0}, {0, 6}, {0, -6}, {12, 0}, {-12, 0}, {0, 12}, {9, 9}, {-9, 9}, {0, -12}, {18, 0}, {-18, 0}, {0, 18}, {14, 14}, {-14, 14}, {26, 0}, {-26, 0}, {0, 26}, {0, -20}, {34, 0}, {-34, 0}, {42, 0}, {-42, 0}, {0, 34}, {0, -32},
+    {6, 6}, {-6, 6}, {6, -6}, {-6, -6}, {12, 6}, {-12, 6}, {12, -6}, {-12, -6}, {20, 10}, {-20, 10}, {18, -12}, {-18, -12}, {6, 14}, {-6, 14}};   // au plus 64
 enum { DETOURS = sizeof kDetours / sizeof *kDetours };
 typedef struct {
     int barre;       // étapes : quelque chose est sur la voie de la cible, ou vient de l'être ; le vaisseau ne la suit plus

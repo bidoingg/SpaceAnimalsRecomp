@@ -898,7 +898,7 @@ static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, floa
     typedef struct { uint64_t fiche, forme[FORMES]; int32_t gen, forme_gen[FORMES]; uint32_t cherche, lu, vu[FORMES]; int n, saute; V3 p[FORMES], v[FORMES]; Q4 q[FORMES]; float tour[FORMES]; } Connu;
     static Connu connus[1024];
     struct { float l; int i; } pres[BLOCS_MAX];   // les plus proches de la voie, dans l'ordre
-    int cherches = 12, np = 0;                    // de nouvelles formes à trouver, par étape
+    int cherches = 12, np = 0, restent = 300;     // de nouvelles formes à trouver, par étape ; des formes à regarder
     r->n = 0, r->sur = INFINITY, r->ou = de, r->vers = d, r->portee = portee, r->autour = autour;
     for (int i = 0; i < g_nobstacles; i++) {
         const float l = a_cote(r, g_obstacles[i].ici);
@@ -936,7 +936,8 @@ static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, floa
         }
         if (k->n < 0 || r->n >= BLOCS_MAX) r->sur = fminf(r->sur, pres[i].l);   // pas encore cherché, ou plus de place : on ne sait pas
         for (int j = 0; j < k->n; j++) {
-            if (r->n >= BLOCS_MAX) { r->sur = fminf(r->sur, pres[i].l); break; }
+            if (r->n >= BLOCS_MAX || !restent) { r->sur = fminf(r->sur, pres[i].l); break; }
+            restent--;
             const uint64_t f = objet_de(k->forme[j], k->forme_gen[j]);
             Bloc *b = &r->b[r->n];
             if (!f || !lire_o(f + 0x64) || !bloc_de(c, vm, f, b)) continue;
@@ -946,7 +947,7 @@ static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, floa
                 const V3 v = fois(moins(b->p, k->p[j]), 1 / (ETAPE * (float)pas));
                 const Q4 a = b->q, z = k->q[j];
                 const float s = a.x * z.x + a.y * z.y + a.z * z.z + a.w * z.w < 0 ? -1 : 1, x = a.x - s * z.x, y = a.y - s * z.y, w = a.w - s * z.w, u = a.z - s * z.z;
-                k->v[j] = norme(v) < 6000 ? plus(k->v[j], fois(moins(v, k->v[j]), 0.25f)) : v3(0, 0, 0);
+                k->v[j] = norme(v) < 6000 ? plus(k->v[j], fois(moins(v, k->v[j]), 0.5f)) : v3(0, 0, 0);
                 k->tour[j] += 0.25f * (2 * sqrtf(x * x + y * y + u * u + w * w) / (ETAPE * (float)pas) - k->tour[j]);
             } else if (pas) {
                 k->v[j] = v3(0, 0, 0), k->tour[j] = 0;
@@ -964,8 +965,9 @@ static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, floa
 #define LIBRE 2.0f
 #define PRES 4000.0f   // plus près de la cible que cela, un détour se compte depuis la direction du vol
 // Quand rencontre-t-il un bloc sur ce chemin, de 0 à 1 ; LIBRE : pas avant `part`. Un gros compte jusqu'à `gros` : il faut plus de
-// temps pour passer à côté. *qui : la fiche de ce qui gêne, 0 : rien que l'on connaisse
-static float temps_bloc(const Blocs *r, const Chemin *m, float duree, float part, float gros, uint64_t *qui) {
+// temps pour passer à côté. doute : de combien un bloc grossit en chemin, par unité dont il avance ; ce qui bouge change d'avis.
+// *qui : la fiche de ce qui gêne, 0 : rien que l'on connaisse
+static float temps_bloc(const Blocs *r, const Chemin *m, float duree, float part, float gros, float doute, uint64_t *qui) {
     const float t = duree / VIRAGE;
     float pres = LIBRE;
     for (int j = 1; j <= VIRAGE; j++)
@@ -975,8 +977,8 @@ static float temps_bloc(const Blocs *r, const Chemin *m, float duree, float part
     for (int j = 0; j < VIRAGE; j++) milieu[j] = fois(plus(m->p[j], m->p[j + 1]), 0.5f), demi[j] = norme(moins(m->p[j + 1], m->p[j])) / 2;
     for (int i = 0; i < r->n; i++) {
         Bloc b = r->b[i];
-        const float taille = norme(b.demi) + 1.75f * LARGEUR + norme(b.v) * t, fin = fminf(pres, fmaxf(b.demi.x, fmaxf(b.demi.y, b.demi.z)) > 400 ? gros : part);
-        for (int j = 0; j < VIRAGE && (float)j < fin * VIRAGE; j++, b.p = plus(b.p, fois(b.v, t))) {
+        const float flou = doute * norme(b.v) * t, taille = norme(b.demi) + 1.75f * LARGEUR + norme(b.v) * t + 1.8f * VIRAGE * flou, fin = fminf(pres, fmaxf(b.demi.x, fmaxf(b.demi.y, b.demi.z)) > 400 ? gros : part);
+        for (int j = 0; j < VIRAGE && (float)j < fin * VIRAGE; j++, b.p = plus(b.p, fois(b.v, t)), b.demi = plus(b.demi, v3(flou, flou, flou))) {
             if (norme(moins(b.p, milieu[j])) > taille + demi[j]) continue;
             const float q = ((float)j + heurte(&b, m->p[j], m->p[j + 1], t)) / VIRAGE;
             if (q > (float)(j + 1) / VIRAGE) continue;
@@ -1012,17 +1014,18 @@ static V3 devier(V3 d, int detour) {   // vers la cible, ou à côté
 static int garder(SarCpu *c, uint64_t vm, const Axe *axe, V3 d, float loin, float duree, float part, const Blocs *blocs, const Regard *g, const But *but, int detour) {
     uint64_t qui;
     const Chemin m = chemin(axe, devier(d, detour), loin, duree);
-    return temps_bloc(blocs, &m, duree, part, part, &qui) >= LIBRE && temps_mur(c, vm, g, &m, part, but, &qui) >= LIBRE;
+    return temps_bloc(blocs, &m, duree, part, part, 0, &qui) >= LIBRE && temps_mur(c, vm, g, &m, part, but, &qui) >= LIBRE;
 }
 // À chaque étape : peut-on mener le vaisseau vers sa cible ? Sinon, à côté de ce qui gêne ; sinon, le laisser au joueur. Une
 // seconde de vol doit être libre, même si la cible est plus près : il ne s'arrête pas à elle. Sans rayons, il ne voit pas les
 // murs : il ne mène rien. e : de près, passer à côté de la cible, et du côté qui est libre ; NULL : non.
 static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *axe, const Verrou *v, float vitesse, int detours, Ecart *e, Voie *r) {
     static Blocs blocs;
-    static int suite;
+    static uint64_t suite;
+    static float butee[DETOURS];   // pour ceux de `suite` : quand ils rencontrent un mur
     Regard g;
     const But but = {v->p, 0, {0}};   // la cible aussi a un corps
-    const V3 d = moins(v->p, axe->o), avance = axe->rails ? axe->rail : axe->d;
+    const V3 d = moins(v->p, axe->o), avance = axe->rails && fini(axe->rail) ? axe->rail : axe->d;
     // Les détours partent de la direction de la cible ; de près, elle file de côté, et ils partent de celle du vol.
     const float reste = scalaire(d, avance);
     const V3 base = axe->rails || reste > 0 ? plus(d, fois(avance, fmaxf(0, PRES - reste))) : d;
@@ -1030,7 +1033,11 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
     // sans cesse. Les chemins vont plus loin encore, pour prendre tout de suite le bon côté d'un gros obstacle.
     // Le sous-marin va lentement, mais il lui faut plus de temps pour se déplacer d'une longueur.
     const float devant = borne(vitesse * (axe->vire == VIRE_SOUSMARIN ? 2.2f : 1.1f), 300, 2200), loin = 2.2f * devant, duree = loin / fmaxf(vitesse, 100);
-    const float alerte = 1 / 2.2f, sur = 1.5f / 2.2f, jusque = r->barre > 0 ? sur : alerte;
+    // Sans cible, rien ne le presse d'y aller : il regarde plus loin.
+    const int menee = v->cle.rec != 0;
+    const float alerte = (menee ? 1 : 1.5f) / 2.2f, sur = menee ? 1.5f / 2.2f : 1, jusque = r->barre > 0 ? sur : alerte;
+    // Ce qui bouge passe plus au large quand il choisit un côté, ou revient, que quand il vérifie : il ne change pas d'avis pour rien.
+    const float doute = axe->vire == VIRE_SOUSMARIN ? 0.07f : 0.15f, revient = r->barre > 0 ? doute : 0;
     const Voie avant = *r;
     uint64_t qui = 0;
     if (norme(d) < 1) return;
@@ -1043,18 +1050,18 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
     attendre_physique(c, vm);   // avant boite_physique ; regarder ne l'a pas fait si aucun rayon n'était à tirer
     if (axe->rails) blocs_devant(c, vm, axe->o, unitaire(moins(droit.p[VIRAGE], axe->o)), loin, 0, &blocs);
     else blocs_devant(c, vm, axe->o, axe->d, loin, loin / 2, &blocs);
-    int libre = !v->cachee && temps_bloc(&blocs, &droit, duree, jusque, sur, &qui) >= LIBRE && temps_mur(c, vm, &g, &droit, norme(d) < sur * loin ? sur : jusque, &but, &qui) >= LIBRE;
+    int libre = !v->cachee && temps_bloc(&blocs, &droit, duree, jusque, sur, revient, &qui) >= LIBRE && temps_mur(c, vm, &g, &droit, norme(d) < sur * loin ? sur : jusque, &but, &qui) >= LIBRE;
     if (libre && axe->rails && axe->vire > 0 && norme(d) < 1500) {   // de près, il le mène de moins en moins : lâché aussi, il doit passer
         const Chemin seul = chemin(axe, axe->rail, loin, duree);
-        libre = temps_bloc(&blocs, &seul, duree, jusque, sur, &qui) >= LIBRE;
+        libre = temps_bloc(&blocs, &seul, duree, sur, sur, revient, &qui) >= LIBRE;
     }
     const uint64_t gene = qui;
-    if (!libre && !v->cachee && e && e->choisi) {   // à côté de la cible, la place est prise : un autre côté d'elle
+    if (!libre && !v->cachee && e && e->choisi && !(axe->rails && norme(d) < 1500)) {   // à côté de la cible, la place est prise : un autre côté d'elle, s'il en a encore le temps
         const V3 ecart = moins(mene, v->p), tour = vectoriel(unitaire(d), ecart), cotes[3] = {tour, fois(tour, -1), fois(ecart, -1)};
         for (int i = 0; i < 3 && !libre; i++) {
             const V3 m = plus(v->p, cotes[i]);
             const Chemin a = chemin(axe, moins(m, axe->o), loin, duree);
-            if (temps_bloc(&blocs, &a, duree, sur, sur, &qui) >= LIBRE && temps_mur(c, vm, &g, &a, sur, &but, &qui) >= LIBRE) libre = 1, mene = m, e->cote = unitaire(cotes[i]);
+            if (temps_bloc(&blocs, &a, duree, sur, sur, doute, &qui) >= LIBRE && temps_mur(c, vm, &g, &a, sur, &but, &qui) >= LIBRE) libre = 1, mene = m, e->cote = unitaire(cotes[i]);
         }
     }
     r->ecart = moins(mene, v->p);
@@ -1066,15 +1073,16 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
     } else if (libre) {
         r->barre = r->detour = 0;   // la voie de la cible est libre, et pas ce détour
     } else {
-        int essais = 3, choix = 0;   // des rayons pour trois détours par étape
+        int essais = 4, choix = 0;   // des rayons pour quatre détours par étape
         float cout[DETOURS], tard[DETOURS];
         Chemin ou[DETOURS];
         for (int i = 0; i < DETOURS; i++) {   // le plus petit écart d'abord, plutôt du côté où il va déjà ; celui du moment, s'il va encore
             const V3 u = devier(base, i + 1);
             ou[i] = chemin(axe, u, loin, duree);
-            tard[i] = temps_bloc(&blocs, &ou[i], duree, 1, 1, &qui);
+            tard[i] = temps_bloc(&blocs, &ou[i], duree, 1, 1, doute, &qui);
             cout[i] = i + 1 == r->detour ? -1 : hypotf(kDetours[i][0], kDetours[i][1]) + 0.3f * ecart_angle(u, axe->d);
             if (tard[i] < LIBRE) cout[i] += 40 * (1 - tard[i]);
+            if (!(suite >> i & 1)) butee[i] = LIBRE;
             if (suite >> i & 1 || tard[i] < sur) cout[i] = 1e9f;   // `suite` : les étapes d'avant viennent de les écarter
         }
         while (!choix && essais-- > 0) {
@@ -1082,18 +1090,20 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
             for (int i = 0; i < DETOURS; i++)
                 if (cout[i] < 1e8f && (b < 0 || cout[i] < cout[b])) b = i;
             if (b < 0) break;
-            if (temps_mur(c, vm, &g, &ou[b], sur, &but, &qui) >= LIBRE) choix = b + 1;
-            else suite |= 1 << b, cout[b] = 1e9f;
+            butee[b] = temps_mur(c, vm, &g, &ou[b], sur, &but, &qui);
+            if (butee[b] >= LIBRE) choix = b + 1;
+            else suite |= 1ull << b, cout[b] = 1e9f;
         }
         if (!choix && blocs.n) {   // plus rien de libre assez loin : lâcher, sauf s'il va dans un bloc et qu'un détour l'évite plus longtemps
             const Chemin seul = chemin(axe, axe->rails ? axe->rail : axe->d, loin, duree);
-            const float lache = fminf(temps_bloc(&blocs, &seul, duree, sur, sur, &qui), temps_mur(c, vm, &g, &seul, sur, &but, &qui));
+            const float lache = fminf(temps_bloc(&blocs, &seul, duree, sur, sur, doute, &qui), temps_mur(c, vm, &g, &seul, sur, &but, &qui));
             int b = -1;
             for (int i = 0; i < DETOURS && lache < sur; i++)
                 if (!(suite >> i & 1) && (b < 0 || tard[i] + (i + 1 == avant.detour ? 0.05f : 0) > tard[b] + (b + 1 == avant.detour ? 0.05f : 0))) b = i;
-            if (b >= 0 && tard[b] > lache + 0.08f) {
-                if (temps_mur(c, vm, &g, &ou[b], fminf(tard[b], sur), &but, &qui) >= LIBRE) choix = b + 1;
-                else suite |= 1 << b;
+            const float seuil = lache + (avant.detour ? 0 : 0.08f);   // en plein détour, ne pas le lâcher et le reprendre
+            if (b >= 0 && tard[b] > seuil) {
+                if (fminf(tard[b], temps_mur(c, vm, &g, &ou[b], fminf(tard[b], sur), &but, &qui)) > seuil) choix = b + 1;
+                else suite |= 1ull << b;
             }
         }
         r->detour = choix;

@@ -866,6 +866,7 @@ static void deplacer(uint8_t *o, V3 p) {
     g_pose[entite_n(EC(fiche(o) + 8, uint64_t))].p = p;
     EC(o + 0x84, float) = -p.x, EC(o + 0x88, float) = -p.y, EC(o + 0x8c, float) = p.z;
 }
+static uint64_t g_tenus = B(SAR_PAD_ZL);
 static int voler(int ms, Roche *r, int n, uint8_t *suit, V3 ou) {
     int touches = 0;
     for (int t = 0; t < ms; t += 17) {
@@ -876,7 +877,7 @@ static int voler(int ms, Roche *r, int n, uint8_t *suit, V3 ou) {
             deplacer(r[i].o, p);
             if (!r[i].touche && fabsf(d.x) < r[i].demi.x + 50 && fabsf(d.y) < r[i].demi.y + 50 && fabsf(d.z) < r[i].demi.z + 30) r[i].touche = 1, touches++;
         }
-        passer(17, (Mains){.boutons = B(SAR_PAD_ZL)});
+        passer(17, (Mains){.boutons = g_tenus});
     }
     return touches;
 }
@@ -935,8 +936,29 @@ static void essai_obstacles(void) {
         scene(0);
         motif(v3(4000, 0, 0), 1, 1);
         Roche r = un_rocher(v3(960, i ? 300 : 560, 0), 40, v3(0, -500, 0));
-        voler(i ? 560 : 200, &r, 1, NULL, v3(0, 0, 0));   // 0,8 s de vol devant : elle sera à 100 de côté, ou déjà passée
+        voler(i ? 850 : 200, &r, 1, NULL, v3(0, 0, 0));   // 0,8 s de vol devant : elle sera à 100 de côté, ou déjà passée
         VOIR((barree(1) == 0) == i, "une roche qui traverse (%d) : à %.0f", i, g_pose[g_nents - 1].p.y);
+    }
+    // la gâchette lâchée, ou la cible perdue, en plein détour : il le finit ; la voie libre, il ne fait plus rien
+    for (int i = 0; i < 12; i++) {
+        scene(1200);
+        uint8_t *a = motif(v3(3500, 0, 0), 1, 1);
+        Roche r = un_rocher(v3(5000, i & 1 ? 40 : -40, 0), 200, v3(0, 0, 0));
+        int touches = voler(2900 + 100 * (i / 2), &r, 1, a, v3(3500, 0, 0));   // le détour commence vers 2800
+        const int perdue = i >= 6;
+        if (perdue) deplacer(a, v3(-9000, 0, 0));   // plus de cible, la gâchette reste tenue
+        else g_tenus = 0;
+        touches += voler(1600, &r, 1, NULL, v3(0, 0, 0));
+        VOIR(!touches, "lâchée ou perdue en plein détour (%d) : touchée", i);
+        VOIR(!rec_vise(), "plus de cible (%d)", i);
+        Vise q;
+        LIRE(q, g_vise);
+        VOIR(!q.voie.detour && fabsf(EC(g_entree_o + 0x120, float)) < 1, "la voie libre, il ne mène plus rien (%d) : %f", i, EC(g_entree_o + 0x120, float));
+        un_rocher(plus(g_pose[g_ent_vaisseau].p, v3(1000, 0, 0)), 200, v3(0, 0, 0));
+        voler(2000, NULL, 0, NULL, v3(0, 0, 0));
+        LIRE(q, g_vise);
+        g_tenus = B(SAR_PAD_ZL);
+        VOIR(!q.voie.detour, "bien après, il ne s'en mêle plus (%d)", i);
     }
     // une tour qui bascule vers lui, ou debout ; des bras qui s'ouvrent ; un robot qui saute, encore au sol
     for (int i = 0; i < 4; i++) {
