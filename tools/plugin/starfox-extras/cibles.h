@@ -464,7 +464,7 @@ static int solide(uint64_t type) {
     if (vus[k].type == type && vus[k].nom == nom) return vus[k].oui;
     const uint64_t l = lire64(type + 0x128);
     const int n = lire_i(type + 0x130);
-    int oui = 1;
+    int oui = !nommee(type, "ac_little_fish");   // un décor vivant : les poissons d'Aquas
     for (int j = 0; j < (int)(sizeof sans / sizeof *sans); j++) {
         oui = oui && nom != sans[j];
         for (int i = 0; l && !(l & 3) && i < n && i < 32; i++) oui = oui && lire_u(l + 4u * (uint32_t)i) != sans[j];
@@ -622,11 +622,12 @@ static uint32_t g_etape;    // les étapes du réticule, qu'une cible soit deman
 static struct { int rayons, clairs, sans; uint32_t depuis; } g_vues;   // pour ce vaisseau : rayons vers une cible, ceux que rien n'arrête ; à ne pas croire ; début de la demande
 static uint64_t g_attente, g_attente_max;   // (essais) ns passées à attendre la physique
 typedef struct { Valeur masque, groupe; } Regard;
-// De ces ressources, physics.raycast ne lit que 32 bits, à +0x28. Le sous-marin ne tire aucun rayon, elles sont vides chez lui,
-// ce qui voudrait dire « tout », son propre corps compris : il regarde avec celles de l'Arwing. Elles arrêtent le rayon sur le
-// décor et les maillages (0x40), pas sur les formes simples des ennemis et des roches (0x4).
+// De ces ressources, physics.raycast ne lit que 32 bits, à +0x28. Celles du jeu sont vides chez le sous-marin, qui ne tire aucun
+// rayon (cela voudrait dire « tout », son propre corps compris), et celles de l'Arwing (0x250) arrêtent aussi le rayon sur des
+// boîtes invisibles, des déclencheurs (0x200) : les nôtres ne gardent que le décor (0x10) et les maillages (0x40). Les formes
+// simples des ennemis et des roches (0x4) sont lues à part.
 static Valeur filtre_rayon(int i) {
-    static struct { uint32_t avant[10], bits, apres[13]; } f[2] = {{.bits = 0x250}, {.bits = 0x20}};
+    static struct { uint32_t avant[10], bits, apres[13]; } f[2] = {{.bits = 0x50}, {.bits = 0x20}};
     _Static_assert(offsetof(__typeof__(f[0]), bits) == 0x28, "ressource d'un rayon");
     const uint64_t p = (uint64_t)(uintptr_t)&f[i];
     return valeur(0x11, &p, 8);
@@ -635,8 +636,6 @@ static int regard_de(uint64_t combat, Regard *g) {
     const uint64_t k = combat ? lire64(combat + 0x30) : 0;
     if (!g_regarde || !bonne(k) || lire_o(k + 0x2f8) != 0x11 || lire_o(k + 0x310) != 0x11) return 0;
     g->masque = filtre_rayon(0), g->groupe = filtre_rayon(1);
-    if (!lire64(k + 0x2e8) || !lire64(k + 0x300)) return 1;
-    memcpy(&g->masque, sar_guest_ptr(k + 0x2e8), sizeof g->masque), memcpy(&g->groupe, sar_guest_ptr(k + 0x300), sizeof g->groupe);
     return 1;
 }
 // (essais) Le filtre d'un rayon : les 32 bits de cette ressource, tenue par une poignée si l'adresse est impaire, ou l'octet +9 mis
@@ -767,6 +766,8 @@ static void dire_constantes(uint64_t combat) {
 
 // La boîte de cette forme dans le monde, telle que la physique la tient à jour : la seule taille connue d'un maillage. Toutes ses
 // formes sont dans une table : la fiche du composant, l'objet de Bullet, et chez lui les deux coins. (Une forme éteinte n'y est pas.)
+// La table n'est parcourue qu'une fois par étape : ses entrées, rangées par fiche.
+#define TABLE_MAX 8192
 static int boite_physique(uint64_t vm, uint64_t fiche, V3 *centre, V3 *demi) {
     const uint64_t app = lire64(vm + 0x30), p = bonne(app) ? lire64(app + 0x9f0) : 0, t = bonne(p) ? lire64(p + 0x488) : 0;
     const float echelle = bonne(p) ? lire_f(p + 0x190) : 0;
@@ -775,11 +776,23 @@ static int boite_physique(uint64_t vm, uint64_t fiche, V3 *centre, V3 *demi) {
     const uint64_t cles = lire64(t + 0x38), entrees = lire64(t + 0x48);
     int vus = 0;
     V3 bas = v3(0, 0, 0), haut = bas;
-    if (n <= 0 || n > 8192 || !bonne(cles) || !bonne(entrees)) return 0;
-    for (int i = 0; i < n; i++) {
-        const int32_t j = lire_i(cles + 16u * (uint32_t)i + 8);
-        if (j < 0 || j > 16384) continue;
-        const uint64_t e = entrees + 0x80ull * (uint32_t)j;
+    if (n <= 0 || n > TABLE_MAX || !bonne(cles) || !bonne(entrees)) return 0;
+    static struct { uint64_t cles, entrees; uint32_t quand; int n; } lue;
+    static int16_t tete[2048], suivante[TABLE_MAX];   // des rangs dans `cles`, plus un ; une suivante est toujours plus petite : pas de boucle
+    static int32_t entree[TABLE_MAX];
+#define CASE_DE(f) ((uint32_t)((f) >> 3) * 2654435761u >> 21)
+    if (lue.quand != g_etape || lue.n != n || lue.cles != cles || lue.entrees != entrees) {
+        memset(tete, 0, sizeof tete);
+        for (int i = 0; i < n; i++) {
+            const int32_t j = lire_i(cles + 16u * (uint32_t)i + 8);
+            if (j < 0 || j > 16384) continue;
+            int16_t *const t1 = &tete[CASE_DE(lire64(entrees + 0x80ull * (uint32_t)j + 0x58))];
+            entree[i] = j, suivante[i] = *t1, *t1 = (int16_t)(i + 1);
+        }
+        lue.cles = cles, lue.entrees = entrees, lue.quand = g_etape, lue.n = n;
+    }
+    for (int i = tete[CASE_DE(fiche)]; i; i = suivante[i - 1]) {
+        const uint64_t e = entrees + 0x80ull * (uint32_t)entree[i - 1];
         if (lire64(e + 0x58) != fiche) continue;
         const uint64_t o = lire64(e + 0x18), h = bonne(o) && lire64(o + 0x120) == e ? lire64(o + 0xc8) : 0;
         if (!bonne(h) || lire64(h) != o) continue;
@@ -797,12 +810,13 @@ static int bloc_de(SarCpu *c, uint64_t vm, uint64_t forme, Bloc *b) {
     const uint64_t fiche = lire64(forme + 8), k = lire64(forme + 0x30);
     const uint64_t entite = bonne(fiche) ? entite_de(fiche) : 0;
     V3 p, s, d = v3(0, 0, 0);
+    b->rond = 0;
     if (!entite || !repere(c, vm, entite, &p, &b->q, &s)) return 0;
     if (bonne(k)) {
         const uint32_t nom = lire_u(lire64(forme) + 0x30), type = lire_o(k + 0x238);
         const float r = lire_f(k + 0x228);
         if ((nom == 0xbc0506e9 || nom == 0x0c5e57a3) && type == 6) d = lire_v(k + 0x228);
-        else if (nom == 0x38ee9800 && type == 4) d = v3(r, r, r);
+        else if (nom == 0x38ee9800 && type == 4) d = v3(r, r, r), b->rond = 1;
         else if (nom == 0x45ac1e41 && type == 4 && lire_o(k + 0x250) == 4) d = fois(v3(1, 1, 1), r / 2 + lire_f(k + 0x240));
     }
     if (d.x == 0 && d.y == 0 && d.z == 0) {   // un maillage ; grand, sa boîte ne dit rien de sa forme, mais les rayons le voient
@@ -832,7 +846,7 @@ static float a_cote(const Blocs *r, V3 p) {
 }
 // Par où il passerait, mené vers `u` : il lui faut d'abord tourner. Sur ses rails, qui tournent aussi, le nez ne s'en écarte pas
 // de plus de 40 degrés, l'Arwing glisse de côté 1,4 fois plus vite que son angle ne le dit, et le jeu le retient au bord de son
-// couloir, à 700 de côté, 680 de haut : là, il glisse le long. En zone ouverte, il vire.
+// couloir, à 700 de côté (1100 par endroits), 680 de haut : là, il glisse le long. En zone ouverte, il vire.
 enum { VIRAGE = 8 };
 typedef struct { V3 p[VIRAGE + 1]; } Chemin;
 static Chemin chemin(const Axe *axe, V3 u, float loin, float duree) {
@@ -854,11 +868,12 @@ static Chemin chemin(const Axe *axe, V3 u, float loin, float duree) {
     float l = replier(lacet_de(axe->d) - base), t = tangage_de(axe->d) - pente, x = 0, y = 0;   // x : à gauche des rails, y : au-dessus
     const float l1 = borne(replier(lacet_de(u) - base), -39, 39), t1 = borne(tangage_de(u) - pente, -39, 39), k = axe->glisse ? 1.4f : 1;
     V3 centre = axe->o, gauche = vers(base + 90, 0), haut = vectoriel(axe->rail, gauche);
+    const float bord = axe->large ? 1100 : 700;
     int tenu = 0;
     if (axe->glisse && fini(axe->milieu)) {
         const V3 e = moins(axe->o, axe->milieu);
         const float x0 = scalaire(e, gauche), y0 = scalaire(e, haut);
-        tenu = norme(e) < 2500 && fabsf(x0) <= 720 && fabsf(y0) <= 700;   // déjà dehors : ce couloir n'est pas le sien
+        tenu = norme(e) < 2500 && fabsf(x0) <= bord + 20 && fabsf(y0) <= 700;   // déjà dehors : ce couloir n'est pas le sien
         if (tenu) x = x0, y = y0, centre = plus(axe->milieu, fois(axe->rail, scalaire(e, axe->rail)));
     }
     for (int j = 0; j < VIRAGE; j++) {
@@ -866,7 +881,7 @@ static Chemin chemin(const Axe *axe, V3 u, float loin, float duree) {
         const V3 d = vers(l + a / 2, t + b / 2);
         centre = plus(centre, fois(vers(base + axe->tourne * dt / 2, pente + axe->monte * dt / 2), pas * d.x));
         l += a, t += b, base += axe->tourne * dt, pente += axe->monte * dt, x += k * d.y * pas, y += k * d.z * pas;
-        if (tenu) x = borne(x, -700, 700), y = borne(y, -680, 680);
+        if (tenu) x = borne(x, -bord, bord), y = borne(y, -680, 680);
         gauche = vers(base + 90, 0), haut = vectoriel(vers(base, pente), gauche);
         m.p[j + 1] = plus(centre, plus(fois(gauche, x), fois(haut, y)));
     }
@@ -879,7 +894,8 @@ static V3 point_de(const Chemin *m, float part) {   // de 0 à 1
 }
 // Les blocs assez près de la voie pour compter, la cible comprise : elle aussi, on peut la heurter. autour : 0, ou jusqu'où un virage peut le mener à côté
 static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, float autour, Blocs *r) {
-    typedef struct { uint64_t fiche, forme[6]; int32_t gen, forme_gen[6]; uint32_t cherche, vu, lu; int n; V3 p, v; } Connu;
+    enum { FORMES = 16 };
+    typedef struct { uint64_t fiche, forme[FORMES]; int32_t gen, forme_gen[FORMES]; uint32_t cherche, lu, vu[FORMES]; int n, saute; V3 p[FORMES], v[FORMES]; Q4 q[FORMES]; float tour[FORMES]; } Connu;
     static Connu connus[1024];
     struct { float l; int i; } pres[BLOCS_MAX];   // les plus proches de la voie, dans l'ordre
     int cherches = 12, np = 0;                    // de nouvelles formes à trouver, par étape
@@ -907,34 +923,46 @@ static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, floa
             if (x->fiche == o->fiche) { k = x; break; }
             if (!k || g_etape - x->lu > g_etape - k->lu) k = x;
         }
-        if (k->fiche != o->fiche || k->gen != o->gen) *k = (Connu){.fiche = o->fiche, .gen = o->gen, .n = -1};
+        if (k->fiche != o->fiche || k->gen != o->gen) *k = (Connu){.fiche = o->fiche, .gen = o->gen, .n = -1, .saute = nommee(lire64(obj), "as_jump")};
         k->lu = g_etape;
         if ((k->n < 0 || g_etape - k->cherche > 90) && cherches > 0) {   // ses formes changent parfois
-            uint64_t f[6];
-            k->n = formes(ent, -1, f, 6), k->cherche = g_etape, cherches--;
-            for (int j = 0; j < k->n; j++) k->forme[j] = lire64(f[j] + 8), k->forme_gen[j] = bonne(k->forme[j]) ? lire_i(k->forme[j] + 0x40) : 0;
+            uint64_t f[FORMES];
+            k->n = formes(ent, -1, f, FORMES), k->cherche = g_etape, cherches--;
+            for (int j = 0; j < k->n; j++) {
+                const uint64_t avant = k->forme[j];
+                k->forme[j] = lire64(f[j] + 8), k->forme_gen[j] = bonne(k->forme[j]) ? lire_i(k->forme[j] + 0x40) : 0;
+                if (avant != k->forme[j]) k->vu[j] = 0;
+            }
         }
         if (k->n < 0 || r->n >= BLOCS_MAX) r->sur = fminf(r->sur, pres[i].l);   // pas encore cherché, ou plus de place : on ne sait pas
-        V3 p;
-        if (k->n <= 0 || !position(c, vm, ent, &p)) continue;
-        const uint32_t pas = g_etape - k->vu;
-        if (pas > 0 && pas <= 6 && k->vu) {
-            const V3 v = fois(moins(p, k->p), 1 / (ETAPE * (float)pas));
-            k->v = norme(v) < 6000 ? plus(k->v, fois(moins(v, k->v), 0.25f)) : v3(0, 0, 0);
-        } else if (pas) {
-            k->v = v3(0, 0, 0);
-        }
-        k->p = p, k->vu = g_etape;
         for (int j = 0; j < k->n; j++) {
             if (r->n >= BLOCS_MAX) { r->sur = fminf(r->sur, pres[i].l); break; }
             const uint64_t f = objet_de(k->forme[j], k->forme_gen[j]);
             Bloc *b = &r->b[r->n];
             if (!f || !lire_o(f + 0x64) || !bloc_de(c, vm, f, b)) continue;
-            b->v = k->v, r->fiche[r->n++] = o->fiche;
+            // Chaque forme a son allure : des bras s'ouvrent, une tour bascule sur son pied.
+            const uint32_t pas = g_etape - k->vu[j];
+            if (pas > 0 && pas <= 6 && k->vu[j]) {
+                const V3 v = fois(moins(b->p, k->p[j]), 1 / (ETAPE * (float)pas));
+                const Q4 a = b->q, z = k->q[j];
+                const float s = a.x * z.x + a.y * z.y + a.z * z.z + a.w * z.w < 0 ? -1 : 1, x = a.x - s * z.x, y = a.y - s * z.y, w = a.w - s * z.w, u = a.z - s * z.z;
+                k->v[j] = norme(v) < 6000 ? plus(k->v[j], fois(moins(v, k->v[j]), 0.25f)) : v3(0, 0, 0);
+                k->tour[j] += 0.25f * (2 * sqrtf(x * x + y * y + u * u + w * w) / (ETAPE * (float)pas) - k->tour[j]);
+            } else if (pas) {
+                k->v[j] = v3(0, 0, 0), k->tour[j] = 0;
+            }
+            k->p[j] = b->p, k->q[j] = b->q, k->vu[j] = g_etape, b->v = k->v[j];
+            if (k->tour[j] > 0.15f) {   // elle tourne : d'ici une seconde, son grand côté peut être partout autour
+                const float grand = fmaxf(b->demi.x, fmaxf(b->demi.y, b->demi.z)) * fminf(k->tour[j], 1);
+                b->demi = v3(fmaxf(b->demi.x, grand), fmaxf(b->demi.y, grand), fmaxf(b->demi.z, grand));
+            }
+            if (k->saute) b->demi.z += 400;   // ce robot saute devant le vaisseau : passer à côté, ni au-dessus ni dessous
+            r->fiche[r->n++] = o->fiche;
         }
     }
 }
 #define LIBRE 2.0f
+#define PRES 4000.0f   // plus près de la cible que cela, un détour se compte depuis la direction du vol
 // Quand rencontre-t-il un bloc sur ce chemin, de 0 à 1 ; LIBRE : pas avant `part`. Un gros compte jusqu'à `gros` : il faut plus de
 // temps pour passer à côté. *qui : la fiche de ce qui gêne, 0 : rien que l'on connaisse
 static float temps_bloc(const Blocs *r, const Chemin *m, float duree, float part, float gros, uint64_t *qui) {
@@ -980,6 +1008,12 @@ static V3 devier(V3 d, int detour) {   // vers la cible, ou à côté
     if (!detour) return unitaire(d);
     return vers(lacet_de(d) + kDetours[detour - 1][0], borne(tangage_de(d) + kDetours[detour - 1][1], -85, 85));
 }
+// Le détour du moment passe-t-il encore ?
+static int garder(SarCpu *c, uint64_t vm, const Axe *axe, V3 d, float loin, float duree, float part, const Blocs *blocs, const Regard *g, const But *but, int detour) {
+    uint64_t qui;
+    const Chemin m = chemin(axe, devier(d, detour), loin, duree);
+    return temps_bloc(blocs, &m, duree, part, part, &qui) >= LIBRE && temps_mur(c, vm, g, &m, part, but, &qui) >= LIBRE;
+}
 // À chaque étape : peut-on mener le vaisseau vers sa cible ? Sinon, à côté de ce qui gêne ; sinon, le laisser au joueur. Une
 // seconde de vol doit être libre, même si la cible est plus près : il ne s'arrête pas à elle. Sans rayons, il ne voit pas les
 // murs : il ne mène rien. e : de près, passer à côté de la cible, et du côté qui est libre ; NULL : non.
@@ -988,10 +1022,14 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
     static int suite;
     Regard g;
     const But but = {v->p, 0, {0}};   // la cible aussi a un corps
-    const V3 d = moins(v->p, axe->o);
+    const V3 d = moins(v->p, axe->o), avance = axe->rails ? axe->rail : axe->d;
+    // Les détours partent de la direction de la cible ; de près, elle file de côté, et ils partent de celle du vol.
+    const float reste = scalaire(d, avance);
+    const V3 base = axe->rails || reste > 0 ? plus(d, fois(avance, fmaxf(0, PRES - reste))) : d;
     // Un détour doit être libre plus loin que ce qui donne l'alerte, et la voie aussi avant d'y revenir : sinon il change d'avis
     // sans cesse. Les chemins vont plus loin encore, pour prendre tout de suite le bon côté d'un gros obstacle.
-    const float devant = borne(vitesse * 1.1f, 300, 2200), loin = 2.2f * devant, duree = loin / fmaxf(vitesse, 100);
+    // Le sous-marin va lentement, mais il lui faut plus de temps pour se déplacer d'une longueur.
+    const float devant = borne(vitesse * (axe->vire == VIRE_SOUSMARIN ? 2.2f : 1.1f), 300, 2200), loin = 2.2f * devant, duree = loin / fmaxf(vitesse, 100);
     const float alerte = 1 / 2.2f, sur = 1.5f / 2.2f, jusque = r->barre > 0 ? sur : alerte;
     const Voie avant = *r;
     uint64_t qui = 0;
@@ -1002,9 +1040,14 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
     }
     V3 mene = e ? ecarter(e, axe->o, axe->d, v->p, v->rayon, vitesse) : v->p;
     const Chemin droit = chemin(axe, moins(mene, axe->o), loin, duree);
+    attendre_physique(c, vm);   // avant boite_physique ; regarder ne l'a pas fait si aucun rayon n'était à tirer
     if (axe->rails) blocs_devant(c, vm, axe->o, unitaire(moins(droit.p[VIRAGE], axe->o)), loin, 0, &blocs);
     else blocs_devant(c, vm, axe->o, axe->d, loin, loin / 2, &blocs);
-    int libre = !v->cachee && temps_bloc(&blocs, &droit, duree, jusque, sur, &qui) >= LIBRE && temps_mur(c, vm, &g, &droit, jusque, &but, &qui) >= LIBRE;
+    int libre = !v->cachee && temps_bloc(&blocs, &droit, duree, jusque, sur, &qui) >= LIBRE && temps_mur(c, vm, &g, &droit, norme(d) < sur * loin ? sur : jusque, &but, &qui) >= LIBRE;
+    if (libre && axe->rails && axe->vire > 0 && norme(d) < 1500) {   // de près, il le mène de moins en moins : lâché aussi, il doit passer
+        const Chemin seul = chemin(axe, axe->rail, loin, duree);
+        libre = temps_bloc(&blocs, &seul, duree, jusque, sur, &qui) >= LIBRE;
+    }
     const uint64_t gene = qui;
     if (!libre && !v->cachee && e && e->choisi) {   // à côté de la cible, la place est prise : un autre côté d'elle
         const V3 ecart = moins(mene, v->p), tour = vectoriel(unitaire(d), ecart), cotes[3] = {tour, fois(tour, -1), fois(ecart, -1)};
@@ -1018,12 +1061,16 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
     r->barre = !libre ? 15 : r->barre > 0 ? r->barre - 1 : 0;   // la voie libérée, il attend encore un peu
     if (!r->barre || !detours) {
         r->detour = 0;
+    } else if (r->detour && garder(c, vm, axe, base, loin, duree, sur, &blocs, &g, &but, r->detour)) {
+        // il y est, et il passe : ne pas changer d'avis
+    } else if (libre) {
+        r->barre = r->detour = 0;   // la voie de la cible est libre, et pas ce détour
     } else {
         int essais = 3, choix = 0;   // des rayons pour trois détours par étape
         float cout[DETOURS], tard[DETOURS];
         Chemin ou[DETOURS];
         for (int i = 0; i < DETOURS; i++) {   // le plus petit écart d'abord, plutôt du côté où il va déjà ; celui du moment, s'il va encore
-            const V3 u = devier(d, i + 1);
+            const V3 u = devier(base, i + 1);
             ou[i] = chemin(axe, u, loin, duree);
             tard[i] = temps_bloc(&blocs, &ou[i], duree, 1, 1, &qui);
             cout[i] = i + 1 == r->detour ? -1 : hypotf(kDetours[i][0], kDetours[i][1]) + 0.3f * ecart_angle(u, axe->d);
@@ -1051,6 +1098,7 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
         }
         r->detour = choix;
     }
+    if (r->detour) r->sens = devier(base, r->detour);
     if (g_etape % 20 == 0 || r->detour || !r->barre) suite = 0;
     static int dites;
     if (g_trace && dites < 800 && (!avant.barre != !r->barre || avant.detour != r->detour)) {

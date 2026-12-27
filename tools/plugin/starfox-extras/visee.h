@@ -81,9 +81,11 @@ typedef struct {
     int glisse;     // l'Arwing sur ses rails : il va plus de côté que son angle ne le dit
     V3 rail;        // la direction de ces rails
     V3 milieu;      // et où ils passent
+    int large;      // son couloir est plus large ici
     float tourne, monte;   // de combien ils tournent, degrés par seconde
     float vire;     // degrés par seconde dont le nez tourne ; 0 : ce n'est pas lui qui mène
 } Axe;
+#define VIRE_SOUSMARIN 40.0f
 
 typedef struct {
     int actif;
@@ -348,8 +350,10 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     else if (e->genre == BLUE_MARINE) ax = -vl / 0.70f, ay = -vt / 0.686f;
     else ax = -vl / 61.8f * 60, ay = (5 - vt) / 25 * 60;
     ax = borne(ax, -plafond, plafond), ay = borne(ay, -plafond, plafond);
-    if (voulu) s->ax = ax, s->ay = ay;
-    else ax = s->ax, ay = s->ay;   // plus de cible : la correction s'efface, sans viser un point qui n'existe plus
+    if (voulu) {
+        if (s->poids > 0) ax = borne(ax, s->ax - 15, s->ax + 15), ay = borne(ay, s->ay - 15, s->ay + 15);   // d'un bord à l'autre en 8 étapes, comme un pouce
+        s->ax = ax, s->ay = ay;
+    } else ax = s->ax, ay = s->ay;   // plus de cible : la correction s'efface, sans viser un point qui n'existe plus
 
     // De près, l'angle s'emballe. Le sous-marin va trois fois moins vite : il a encore le temps de passer à côté.
     const float bas = e->genre == BLUE_MARINE ? 300 : 500, haut = e->genre == BLUE_MARINE ? 800 : 1500;
@@ -376,14 +380,21 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
 
 // ------------------------------------------------------------------------------------------------------------- la voie libre
 
-// Suivre une cible ne doit jamais mener dans une mine, un astéroïde, un débris : chacun est une boîte, qui bouge.
-typedef struct { V3 p, demi, v; Q4 q; } Bloc;   // son centre, sa demi-taille dans son repère q, sa vitesse (unités par seconde)
+// Suivre une cible ne doit jamais mener dans une mine, un astéroïde, un débris : chacun est une boîte ou une boule, qui bouge.
+typedef struct { V3 p, demi, v; Q4 q; int rond; } Bloc;   // son centre, sa demi-taille dans son repère q, sa vitesse (unités par seconde) ; une boule de rayon demi.x ?
 #define LARGEUR 100.0f                          // du vaisseau, de son centre au bout d'une aile, et un peu plus
 
 // Le vaisseau, parti de `de` tout droit vers `a` en `duree` secondes, passe-t-il dans ce bloc ? Rend quand, de 0 à 1 ; 2 : non.
 static float heurte(const Bloc *b, V3 de, V3 a, float duree) {
     const Q4 inverse = {-b->q.x, -b->q.y, -b->q.z, b->q.w};
     const V3 o = q_tourner(inverse, moins(de, b->p)), d = q_tourner(inverse, moins(moins(a, de), fois(b->v, duree)));
+    if (b->rond) {   // |o + t d| = r
+        const float r = b->demi.x + LARGEUR, a2 = scalaire(d, d), k = scalaire(o, d), h = k * k - a2 * (scalaire(o, o) - r * r);
+        if (scalaire(o, o) < r * r) return k < 0 ? 0 : 2;
+        if (a2 < 1e-6f || k >= 0 || h < 0) return 2;
+        const float t = (-k - sqrtf(h)) / a2;
+        return t <= 1 ? t : 2;
+    }
     const float oo[3] = {o.x, o.y, o.z}, dd[3] = {d.x, d.y, d.z}, m[3] = {b->demi.x + LARGEUR, b->demi.y + LARGEUR, b->demi.z + LARGEUR};
     float t0 = 0, t1 = 1;
     int dedans = 1;
@@ -413,6 +424,7 @@ enum { DETOURS = sizeof kDetours / sizeof *kDetours };
 typedef struct {
     int barre;       // étapes : quelque chose est sur la voie de la cible, ou vient de l'être ; le vaisseau ne la suit plus
     int detour;      // il passe à côté : lequel, plus un ; 0 : aucun ne convient, il attend
+    V3 sens;         // et par où, alors
     V3 ecart;        // ce que l'on ajoute au point visé, pour ne pas foncer dans la cible : vérifié avec la voie
 } Voie;
 

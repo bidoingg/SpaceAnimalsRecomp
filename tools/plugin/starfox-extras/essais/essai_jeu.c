@@ -132,6 +132,7 @@ static void placer_reticule(void) {
 // Des murs (des boîtes), que les rayons du moteur rencontrent
 static struct { V3 a, b; } g_murs[8];
 static int g_nmurs, g_rayons, g_physique_prete;
+static uint64_t g_physique;   // la physique, que le jeu ne montre qu'une fois l'étape finie : lue trop tôt, elle est vide
 static uint64_t g_ressources[2][8];   // ce que désignent les constantes d'un rayon : masque, groupe
 static int g_corps;                 // les rayons rencontrent aussi les boîtes des ennemis
 static uint64_t g_touche[4];        // ce que désigne la réponse d'un rayon : le point touché, le composant
@@ -259,13 +260,13 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
             memcpy(ou, (void *)(uintptr_t)c->x[4], type == 0x12 ? 24 : 8);
         }
     } else if (f == kFonctions[F_PHYSIQUE].adresse) {
-        g_physique_prete = 1;
+        g_physique_prete = 1, EC(g_appli + 0x9f0, uint64_t) = g_physique;
     } else if (f == kFonctions[F_RAYON].adresse) {
         V3 de, a, ou;
         memcpy(&de, (void *)(uintptr_t)a1, 12), memcpy(&a, (void *)(uintptr_t)(a1 + 24), 12);
         g_rayons++;
         VOIR(a0 == adr(g_vm) && g_physique_prete && fini(de) && fini(a), "rayon : physique %d", g_physique_prete);
-        VOIR(EC(a1 + 16, uint8_t) == 6 && EC(a1 + 40, uint8_t) == 6 && EC(a1 + 48, uint64_t) == adr(g_ressources[0]) && EC(a1 + 64, uint8_t) == 0x11 && EC(a1 + 72, uint64_t) == adr(g_ressources[1]) && EC(a1 + 88, uint8_t) == 0x11 &&
+        VOIR(EC(a1 + 16, uint8_t) == 6 && EC(a1 + 40, uint8_t) == 6 && EC(EC(a1 + 48, uint64_t) + 0x28, uint32_t) == 0x50 && EC(a1 + 64, uint8_t) == 0x11 && EC(EC(a1 + 72, uint64_t) + 0x28, uint32_t) == 0x20 && EC(a1 + 88, uint8_t) == 0x11 &&
              !EC(a1 + 96, uint8_t) && EC(a1 + 112, uint8_t) == 3 && !EC(a1 + 120, uint8_t) && EC(a1 + 136, uint8_t) == 3 && !EC(a1 + 144, uint8_t) && EC(a1 + 160, uint8_t) == 3, "arguments d'un rayon");
         uint64_t r[2] = {0, 1};
         if (heurter(de, a, &ou, &g_touche[2])) memcpy(g_touche, &ou, 12), r[0] = adr(g_touche);
@@ -382,7 +383,7 @@ static void etape(void) {   // une étape du jeu : les commandes, le vaisseau, l
         *m += 0.2f * (g_stick[i] - *m);
         EC(g_entree_o + 0x120 + 4 * i, float) = borne(*m * 60, -60, 60);
     }
-    g_physique_prete = 0;
+    g_physique_prete = 0, EC(g_appli + 0x9f0, uint64_t) = 0;
     appeler(g_genre, g_vaisseau_o, 0, original_vol);
     appeler(F_RETICULE, g_reticule_o, 0, NULL);
 }
@@ -937,6 +938,22 @@ static void essai_obstacles(void) {
         voler(i ? 560 : 200, &r, 1, NULL, v3(0, 0, 0));   // 0,8 s de vol devant : elle sera à 100 de côté, ou déjà passée
         VOIR((barree(1) == 0) == i, "une roche qui traverse (%d) : à %.0f", i, g_pose[g_nents - 1].p.y);
     }
+    // une tour qui bascule vers lui, ou debout ; des bras qui s'ouvrent ; un robot qui saute, encore au sol
+    for (int i = 0; i < 4; i++) {
+        scene(0);
+        motif(v3(4000, 0, 0), 1, 1);
+        const V3 p = i < 2 ? v3(900, 420, 0) : i == 2 ? v3(960, 560, 0) : v3(900, 0, -350);
+        uint8_t *o = i == 3 ? ennemi(0x80df952c, "as_jump.vscript", p, 0) : motif(p, 97, 0);
+        const int ent = entite_n(EC(fiche(o) + 8, uint64_t));
+        uint8_t *b = boite(ent, 0, i < 2 ? v3(0, 0, 400) : v3(0, 0, 0), i < 2 ? v3(50, 50, 400) : v3(40, 40, 40));
+        for (int t = 0; t < 14; t++) {
+            const float a = (i ? 0 : 0.5f) * (float)t / 60;
+            g_pose[ent].q = (Q4){sinf(a), 0, 0, cosf(a)};
+            if (i == 2) EC(b + 0xa4, float) = -500 * (float)t / 60;
+            passer(17, (Mains){.boutons = B(SAR_PAD_ZL)});
+        }
+        VOIR((barree(1) != 0) == (i != 1), "ce qui bascule, s'ouvre ou saute, cas %d", i);
+    }
     // un plafond bas ; la cible se voit dessous
     scene(0);
     motif(v3(4000, 0, 0), 1, 1), mur(v3(600, -3000, 40), v3(1200, 3000, 3000));
@@ -1003,6 +1020,47 @@ static void essai_obstacles(void) {
     const Chemin m = chemin(&virage, v3(1, 0, 0), 2400, 2);   // 60 degrés sur un cercle de rayon 2292, 300 à gauche des rails
     VOIR(norme(moins(m.p[VIRAGE], v3(1200 / (30 / DEG) * sinf(60 / DEG) - 300 * sinf(60 / DEG), 1200 / (30 / DEG) * (1 - cosf(60 / DEG)) + 300 * cosf(60 / DEG), 0))) < 30, "un virage des rails : (%f %f)", m.p[VIRAGE].x, m.p[VIRAGE].y);
     remettre();
+}
+// La table de la physique : n entrées, les premières à ces maillages
+static void table_physique(uint8_t *const *m, const V3 *centre, const V3 *demi, int nm, int n) {
+    uint8_t *p = calloc(1, 0x800), *t = calloc(1, 0x80), *cles = calloc((size_t)n, 16), *entrees = calloc((size_t)n, 0x80);
+    EC(p + 0x190, float) = 0.01f, EC(p + 0x488, uint64_t) = adr(t);
+    EC(t + 0x18, int32_t) = n, EC(t + 0x38, uint64_t) = adr(cles), EC(t + 0x48, uint64_t) = adr(entrees);
+    for (int i = 0; i < n; i++) {
+        const int j = (int)((uint64_t)i * 7919 % (uint64_t)n);
+        uint8_t *e = entrees + 0x80 * i;
+        EC(cles + 16 * i + 8, int32_t) = j;
+        EC(e + 0x58, uint64_t) = i < nm ? fiche(m[i]) : 0x100000000ull + 0x58ull * (uint64_t)i;
+        if (i >= nm) continue;
+        uint8_t *o = calloc(1, 0x200), *h = calloc(1, 0x80);
+        const V3 bas = fois(moins(centre[i], demi[i]), 0.01f), haut = fois(plus(centre[i], demi[i]), 0.01f);
+        EC(e + 0x18, uint64_t) = adr(o), EC(o + 0x120, uint64_t) = adr(e), EC(o + 0xc8, uint64_t) = adr(h), EC(h, uint64_t) = adr(o);
+        memcpy(h + 0x20, &bas, 12), memcpy(h + 0x30, &haut, 12);
+    }
+    g_physique = adr(p);
+}
+static uint8_t *maillage(V3 p) {
+    static uint8_t *t;
+    if (!t) t = type_de(0x91fbbf2a, "enemy_physics_arbitrary_mesh", 0, NULL);
+    motif(p, 97, 0);
+    uint8_t *m = composant(g_nents - 1, t);
+    m[0x64] = 1;
+    return m;
+}
+// Une roche dont seule la physique connaît la taille, devant une cible ordinaire, puis devant un boss : lui ne demande aucun rayon,
+// et la physique doit être finie quand même avant de lire sa table
+static void essai_table(void) {
+    for (int i = 0; i < 2; i++) {
+        scene(0);
+        if (i) ennemi(0x1c91c4bb, "boss", v3(4000, 0, 0), 1);
+        else motif(v3(4000, 0, 0), 1, 1);
+        uint8_t *m[3] = {maillage(v3(900, 420, 0)), maillage(v3(900, 2400, 0)), maillage(v3(900, -2400, 0))};
+        const V3 c[3] = {v3(900, 200, 0), v3(900, 2400, 0), v3(900, -2400, 0)}, d[3] = {v3(200, 260, 200), v3(90, 90, 90), v3(90, 90, 90)};
+        table_physique(m, c, d, 3, 50);
+        const int b = barree(300);
+        VOIR(rec_vise() && b, "un maillage devant %s : barré %d", i ? "un boss" : "une cible", b);
+        g_physique = 0;
+    }
 }
 static void essai_automatique(void) {
     remettre();
@@ -1495,6 +1553,7 @@ int main(int n, char **v) {
     essai_canyon();
     essai_champ();
     essai_obstacles();
+    essai_table();
     essai_automatique();
     essai_tirs();
     essai_boss();

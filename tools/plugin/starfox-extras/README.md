@@ -71,7 +71,8 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
   hidden by itself. If rays say that everything is hidden, the mod does without them.
 - following never steers into things. At each step the mod looks a bit more than a second of flight ahead, along the way the
   ship would take: five rays (middle, both wings, top, belly) for walls, arches, rocks and the ground, and the boxes of all
-  loose objects nearby with their speed for mines, asteroids, debris and other enemies. If something is there, the ship is led
+  loose objects nearby with their speed for mines, asteroids, debris and other enemies. The submarine turns slowly and looks
+  twice as far ahead in time. If something is there, the ship is led
   past it on the side that is free, and if no side is, the mod lets go. Where rays can't be cast, the lock works but the ship
   is not steered. The player's stick always wins.
 - asteroids and door latches are only picked when the player presses right on one and no enemy is near.

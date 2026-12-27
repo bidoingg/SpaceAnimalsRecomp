@@ -140,8 +140,11 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         rail = w.rail;
         Axe a = {.d = unitaire(moins(loin, pres)), .portee = portee * borne((float)reglage(R_PORTEE), 50, 150) / 100.0f, .laser = portee_laser(&w),
                  .rails = !w.libre, .fige = w.fige, .glisse = w.genre == ARWING && !w.libre && frais(ns, w.ns) && fini(w.rail), .rail = w.rail, .milieu = w.milieu, .tourne = tourne, .monte = monte,
-                 .vire = !frais(ns, w.ns) || !fini(w.rail) || w.genre == LANDMASTER ? 0 : w.genre == BLUE_MARINE ? 40 : w.libre ? 55 : 69};
+                 .vire = !frais(ns, w.ns) || !fini(w.rail) || w.genre == LANDMASTER ? 0 : w.genre == BLUE_MARINE ? VIRE_SOUSMARIN : w.libre ? 55 : 69};
         a.o = frais(ns, w.ns) ? w.pos : moins(pres, fois(a.d, 1200));
+        static uint64_t large;   // la dernière fois qu'il a passé 700 de côté
+        if (a.glisse && norme(moins(a.o, a.milieu)) < 2500 && fabsf(scalaire(moins(a.o, a.milieu), unitaire(vectoriel(a.rail, v3(0, 0, 1))))) > 710) large = ns;
+        a.large = large && ns - large < 6000000000u;
         const float normale = w.genre == BLUE_MARINE ? 400 : 1200, va = norme(moins(a.o, avant)) / ETAPE;
         if (vitesse < 1) vitesse = normale;
         if (va > normale / 4 && va < 6000) vitesse += 0.1f * (va - vitesse);
@@ -321,7 +324,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     const int detour = vise ? s.voie.detour : 0, barre = !detour && (s.voie.barre || s.v.cachee >= 6);
     const int voulu = vise && !s.seul && !s.v.perdu && !refus && (!barre || genre == LANDMASTER);
     V3 ou = vise ? interception(w.pos, s.v.p, s.v.v, LASER_VITESSE, LASER_BOITE) : w.pos;
-    if (detour) ou = plus(w.pos, fois(devier(moins(s.v.p, w.pos), detour), 5000));   // loin : de près, le suivi s'efface, un détour non
+    if (detour) ou = plus(w.pos, fois(s.voie.sens, 5000));   // loin : de près, le suivi s'efface, un détour non
     else if (vise) ou = plus(ou, s.voie.ecart);   // un peu à côté : chercher_voie l'a vérifié
     if (barre) suivi.ax = suivi.ay = 0;           // rien ne convient : ne pas finir le geste, le joueur mène seul
     const float force = (float)reglage(R_SUIVI) / 100.0f;   // un détour, lui, se fait en entier

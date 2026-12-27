@@ -471,6 +471,7 @@ static void essai_blocs(void) {
         const float n = sqrtf(b.q.x * b.q.x + b.q.y * b.q.y + b.q.z * b.q.z + b.q.w * b.q.w);
         if (n < 0.1f) continue;
         b.q = (Q4){b.q.x / n, b.q.y / n, b.q.z / n, b.q.w / n};
+        if (i % 4 == 0) b.rond = 1, b.demi.y = b.demi.z = b.demi.x;
         const V3 a = v3(hasard(300, 2200), hasard(-500, 500), hasard(-500, 500));
         const float t = heurte(&b, v3(0, 0, 0), a, 1.1f);
         const Q4 inverse = {-b.q.x, -b.q.y, -b.q.z, b.q.w};
@@ -479,7 +480,7 @@ static void essai_blocs(void) {
         for (int k = 0; k <= 400; k++) {
             const float u = (float)k / 400;
             const V3 l = q_tourner(inverse, moins(fois(a, u), plus(b.p, fois(b.v, 1.1f * u))));
-            const float d = fmaxf(fabsf(l.x) - b.demi.x, fmaxf(fabsf(l.y) - b.demi.y, fabsf(l.z) - b.demi.z)) - LARGEUR;
+            const float d = b.rond ? norme(l) - b.demi.x - LARGEUR : fmaxf(fabsf(l.x) - b.demi.x, fmaxf(fabsf(l.y) - b.demi.y, fabsf(l.z) - b.demi.z)) - LARGEUR;
             if (d < 0 && !k) debut = 1;
             if (d < 0 && vu > 1) vu = u;
             if (d < 12 && frole > 1) frole = u;
