@@ -756,6 +756,17 @@ static void eteindre(SarCpu *c, uint64_t x0, int f) {
         if (e == 2) lumiere(c, x0, f, kOu[e], "background_emissive", valeur(4, rien, 4));
     }
 }
+// La verrière, vue de dedans, est la porte (le verre du dehors ne se voit que du dehors). Elle garde le plus fort de quatre voiles
+// noirs : le sien, ses bords assombris, la crasse et les rayures. Sans les bords, elle retient encore plus de la moitié du jour le long
+// des montants. Ses reflets s'ajoutent par-dessus : sa couleur est ce qu'elle renvoie de face, sa rugosité éteint ceux de biais.
+static void eclaircir(SarCpu *c, uint64_t x0, int f) {
+    static const char kOu[] = "veh_cin_arwing_door_interior";
+    static const char *const kVoiles[] = {"opacity", "glass_edge_darkening", "grime_opacity_mult", "scratch_opacity"};
+    const float rien = 0, mat = 10;
+    const V3 noir = {0, 0, 0};
+    for (int k = 0; k < 4; k++) lumiere(c, x0, f, kOu, kVoiles[k], valeur(4, &rien, 4));
+    lumiere(c, x0, f, kOu, "albedo", valeur(6, &noir, sizeof noir)), lumiere(c, x0, f, kOu, "roughness_mult", valeur(4, &mat, 4));
+}
 // Chaque étape d'un modèle. voulu : celui à changer ; *fait : celui qui l'est, *noir : ses écrans aussi. Rendu juste avant que le
 // script du modèle passe : il remet alors ses propres lumières. Les écrans ne sont éteints que si les nôtres sont dessinés.
 static void sur_matieres(SarCpu *c, uint64_t voulu, _Atomic uint64_t *fait, atomic_int *noir, int regler, int effacer, int corps) {
@@ -774,10 +785,7 @@ static void sur_matieres(SarCpu *c, uint64_t voulu, _Atomic uint64_t *fait, atom
     api->call_original(c);
     if (!lui || lui != voulu || (!corps && !eteints)) return;
     memcpy(garde, c->x, sizeof garde);
-    if (corps) {   // la porte et la verrière, vues de dedans, sont un voile sombre
-        const float rien = 0;
-        lumiere(c, x0, regler, "veh_cin_arwing_door_interior", "opacity", valeur(4, &rien, 4)), lumiere(c, x0, regler, "veh_cin_arwing_glass", "opacity", valeur(4, &rien, 4));
-    }
+    if (corps) eclaircir(c, x0, regler);
     if (eteints) eteindre(c, x0, regler);
     atomic_store(noir, eteints);
     if (g_trace && atomic_load(fait) != lui) api->log("cockpit: the lights of %s are ours", corps ? "the body" : "the cockpit");

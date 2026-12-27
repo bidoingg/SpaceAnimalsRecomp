@@ -403,7 +403,7 @@ static void viseur(const Plan *p, const Instruments *i) {
     const float l = p->l;
     const uint32_t ton = i->verrou ? ton_cible(i) : T_VERT;
     const float ouvre = i->verrou ? borne(i->age / 0.18f, 0, 1) : 1;
-    plan_boite(p, 0, 0, l, 1, plan_ton(p, T_FOND, 0.30f));
+    plan_boite(p, 0, 0, l, 1, plan_ton(p, T_FOND, 0.12f));   // à peine : on voit les ennemis à travers
     // le cadre : quatre équerres
     const float b = 0.10f;
     for (int n = 0; n < 4; n++) {

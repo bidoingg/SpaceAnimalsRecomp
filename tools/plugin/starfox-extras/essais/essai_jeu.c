@@ -220,7 +220,7 @@ static inline void valider(void) {
 // Les fonctions des scripts : leur premier argument est l'adresse d'un mot qui contient la machine
 static int g_panneau[10];                // ce que le greffon a demandé en dernier : -1 rien, 0 caché, 1 montré (9 : le deuxième du même nom que le 8)
 static int g_demandes;                   // combien de fois
-static struct { uint64_t modele; int n, effaces; char dits[24][64]; float valeurs[24][2]; } g_lumieres[4];   // par modèle, depuis le dernier effacement
+static struct { uint64_t modele; int n, effaces; char dits[32][64]; float valeurs[32][2]; } g_lumieres[4];   // par modèle, depuis le dernier effacement
 static int g_nlumieres, g_original_vu;   // l'original est passé (depuis que l'on a remis à 0)
 static int lumieres_de(uint64_t modele) {
     for (int i = 0; i < g_nlumieres; i++)
@@ -303,15 +303,15 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
             if (quel >= 0 && quel < 10) g_panneau[quel] = EC(oui, uint8_t) & 1, o[0x55] = !(EC(oui, uint8_t) & 1), g_demandes += quel != 9;
         }
     } else if (f == kFonctions[F_LUMIERE].adresse || f == kFonctions[F_LUMIERE_CORPS].adresse) {
-        VOIR(EC(a0, uint64_t) == adr(g_vm) && EC(a1 + 16, uint8_t) == 0xf && EC(a1 + 40, uint8_t) == 0xf && (EC(a1 + 64, uint8_t) == 4 || EC(a1 + 64, uint8_t) == 5), "arguments d'une lumière");
+        VOIR(EC(a0, uint64_t) == adr(g_vm) && EC(a1 + 16, uint8_t) == 0xf && EC(a1 + 40, uint8_t) == 0xf && (EC(a1 + 64, uint8_t) == 4 || EC(a1 + 64, uint8_t) == 5 || EC(a1 + 64, uint8_t) == 6), "arguments d'une lumière");
         VOIR(EC(EC(instance_courante(), uint64_t) + 0x30, uint32_t) == (f == kFonctions[F_LUMIERE].adresse ? 0xc0c4b17u : 0xa4714du) && g_original_vu, "sur le mauvais modèle, ou avant lui");
         char mot[64];
         snprintf(mot, sizeof mot, "%s %s", (char *)(uintptr_t)EC(a1, uint64_t), (char *)(uintptr_t)EC(a1 + 24, uint64_t));
         const int m = lumieres_de(instance_courante());
         int k = 0;
         while (k < g_lumieres[m].n && strcmp(g_lumieres[m].dits[k], mot)) k++;
-        VOIR(k < 24, "trop de lumières");
-        if (k < 24) memcpy(g_lumieres[m].dits[k], mot, sizeof mot), memcpy(g_lumieres[m].valeurs[k], (void *)(uintptr_t)(a1 + 48), 8), g_lumieres[m].n = k < g_lumieres[m].n ? g_lumieres[m].n : k + 1;
+        VOIR(k < 32, "trop de lumières");
+        if (k < 32) memcpy(g_lumieres[m].dits[k], mot, sizeof mot), memcpy(g_lumieres[m].valeurs[k], (void *)(uintptr_t)(a1 + 48), 8), g_lumieres[m].n = k < g_lumieres[m].n ? g_lumieres[m].n : k + 1;
     } else if (f == kFonctions[F_SANS_LUMIERE].adresse || f == kFonctions[F_SANS_LUMIERE_CORPS].adresse) {
         VOIR(EC(a0, uint64_t) == adr(g_vm) && !g_original_vu, "effacer : avant l'original");
         const int m = lumieres_de(instance_courante());

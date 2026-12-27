@@ -491,6 +491,13 @@ static int lumieres_n(const uint8_t *modele) {
         if (g_lumieres[m].modele == adr(modele)) return g_lumieres[m].n;
     return 0;
 }
+static int verre_clair(void) {   // aucun des quatre voiles du verre ne reste, ni ses reflets
+    static const char *const kVoiles[] = {"opacity", "glass_edge_darkening", "grime_opacity_mult", "scratch_opacity", "albedo"};
+    char mot[64];
+    int n = 0;
+    for (int k = 0; k < 5; k++) snprintf(mot, sizeof mot, "veh_cin_arwing_door_interior %s", kVoiles[k]), n += lumiere_dite(g_corps_o, mot, 0, 0);
+    return n == 5 && lumiere_dite(g_corps_o, "veh_cin_arwing_door_interior roughness_mult", 10, 0);
+}
 static V3 pivot_de(const uint8_t *o) { return lire_v(adr(o) + 0xd8); }
 static void essai_modeles(void) {
     dedans();
@@ -518,13 +525,13 @@ static void essai_modeles(void) {
     etapes_cockpit(1, kRien);
     VOIR(g_plans[0] == 1 && g_plans[1] == 5000 && g_lentille_o[0x62] == 1 && EC(g_lentille_o + 0x4c, float) == 25, "le plan lointain qu'elle avait : %f", g_plans[1]);
     g_lentille_o[0x62] = 0;
-    VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.2f) < 1e-5f && lumieres_n(g_corps_o) == 18 && lumiere_dite(g_corps_o, "veh_cin_arwing_glass opacity", 0, 0), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
+    VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.2f) < 1e-5f && lumieres_n(g_corps_o) == 22 && verre_clair(), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
     g_pause = 1;
     etapes_cockpit(10, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.2f) < 0.01f && g_plans[0] == 1, "en pause aussi");
     regler(R_INTERIEUR, 0);   // coupé en pause : il reste montré, avec ses matières, puis tout est rendu ensemble
     etapes_cockpit(3, kRien);
-    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && lumieres_n(g_corps_o) == 18, "coupé en pause : %d", lumieres_n(g_corps_o));
+    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && lumieres_n(g_corps_o) == 22, "coupé en pause : %d", lumieres_n(g_corps_o));
     g_pause = 0;
     etapes_cockpit(2, kRien);
     VOIR(!g_corps_o[0x54] && g_verriere_o[0x54] && !lumieres_n(g_corps_o) && lumieres_n(g_verriere_o) == 16, "puis rendu : %d %d", lumieres_n(g_corps_o), lumieres_n(g_verriere_o));
@@ -561,7 +568,7 @@ static void essai_modeles(void) {
     // l'intérieur seul : il garde ses propres écrans
     regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
-    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2 && fabsf(pivot_de(g_corps_o).z - 1.8f) < 0.01f && g_plans[0] == 1, "l'intérieur seul : %d", lumieres_n(g_corps_o));
+    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 6 && fabsf(pivot_de(g_corps_o).z - 1.8f) < 0.01f && g_plans[0] == 1, "l'intérieur seul : %d", lumieres_n(g_corps_o));
     // seul lui aussi, il suit l'œil en tonneau
     g_q_vaisseau = q_autour(v3(1, 0, 0), 90), g_ecart_modele = ecart;
     etapes_cockpit(1, kRien);
@@ -571,20 +578,20 @@ static void essai_modeles(void) {
     // ses écrans s'éteignent avec les nôtres, et se rallument quand on les coupe ; de même s'ils ne se montrent pas (jauges cachées)
     regler(R_COCKPIT, 1);
     etapes_cockpit(3, kRien);
-    VOIR(lumieres_n(g_corps_o) == 18, "écrans éteints : %d", lumieres_n(g_corps_o));
+    VOIR(lumieres_n(g_corps_o) == 22, "écrans éteints : %d", lumieres_n(g_corps_o));
     regler(R_COCKPIT, 0);
     etapes_cockpit(2, kRien);
-    VOIR(lumieres_n(g_corps_o) == 2, "écrans rallumés : %d", lumieres_n(g_corps_o));
+    VOIR(lumieres_n(g_corps_o) == 6, "écrans rallumés : %d", lumieres_n(g_corps_o));
     regler(R_COCKPIT, 1);
     etapes_cockpit(3, kRien);
     g_vaisseau_o[0x218] = 1;
     etapes_cockpit(3, kRien);
-    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2, "jauges cachées : les écrans du jeu, %d", lumieres_n(g_corps_o));
+    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 6, "jauges cachées : les écrans du jeu, %d", lumieres_n(g_corps_o));
     g_vaisseau_o[0x218] = 0;
     // un état où le joueur ne vole plus, mais où le jeu montre encore son cockpit : les écrans du jeu
     EC(g_etat_o + 0x38, int32_t) = 8;
     etapes_cockpit(3, kRien);
-    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 2, "plus en vol : les écrans du jeu, %d", lumieres_n(g_corps_o));
+    VOIR(g_corps_o[0x54] && lumieres_n(g_corps_o) == 6, "plus en vol : les écrans du jeu, %d", lumieres_n(g_corps_o));
     EC(g_etat_o + 0x38, int32_t) = 3;
     // une cinématique prend le vaisseau et le montre, ou le cache, elle-même : sans le script du jeu, donc sans nous
     for (int cas = 0; cas < 4; cas++) {
