@@ -61,7 +61,8 @@ static atomic_int g_rapport = 1778;                     // largeur / hauteur de 
 static int g_son_visee[SONS_VISEE];
 
 // 0 : le greffon ne touche jamais au stick, le joueur mène seul. 1 : le vaisseau tourne avec sa cible, en évitant ce qui est
-// devant. Dans les vols d'essai, il lui est encore arrivé de toucher un long ennemi en le suivant : pas avant d'en être sûr.
+// devant. Dans les vols d'essai, il lui est encore arrivé de toucher un long ennemi, ou ce qui éclate en mourant : pas
+// avant d'en être sûr.
 #ifndef SUIVRE
 #define SUIVRE 0
 #endif

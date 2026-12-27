@@ -67,8 +67,8 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
   When a pillar passes in front of the locked enemy the lock holds for 40 steps. A boss is never hidden, since it could be
   hidden by itself. If rays say that everything is hidden, the mod does without them.
 - following, where the ship turns with the target by itself, is built but not switched on: `SUIVRE` in `combat.h` is 0, so the
-  mod never touches the left stick. In long test flights it avoided nearly everything, but once in the last three it led the
-  ship into the body of a long enemy. With `-DSUIVRE=1` on the compiler's command line it is there again, with its *Follow
+  mod never touches the left stick. In long test flights with nobody steering it avoided walls, rocks and mines, but in the last
+  three the ship still touched the body of a long enemy once, and twice a creature that bursts when it dies. With `-DSUIVRE=1` on the compiler's command line it is there again, with its *Follow
   strength* option. The next three points are about it.
 - the ship follows because the mod changes `move_input_adjusted` just before the vehicle's own update reads it: the game
   still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
