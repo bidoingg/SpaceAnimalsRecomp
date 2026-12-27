@@ -10,6 +10,8 @@
 //
 // Réglages : RECOMP_NO_AUDIO=1 (pas de sortie), RECOMP_VOLUME=0..100 (gain de sortie, 100 par défaut),
 // RECOMP_AUDIO_WAV=fichier.wav (enregistre le mixage, avant le volume : vérification sans haut-parleurs).
+// RECOMP_AUDIO_REOPEN=n (essai, Windows) : ferme et rouvre la sortie toutes les n secondes, comme si le périphérique par
+// défaut changeait, sans toucher aux réglages de Windows.
 // Linux : flux SDL3 (SDL_OpenAudioDeviceStream) sur le périphérique par défaut, rempli par son rappel au rythme de la
 // carte son (même principe) ; SDL convertit vers le format du périphérique et suit un changement de périphérique.
 #ifdef _WIN32
@@ -249,6 +251,9 @@ void render_thread() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     Wav wav;
     if (const char* p = getenv("RECOMP_AUDIO_WAV")) wav.open(p);
+    const char* e = getenv("RECOMP_AUDIO_REOPEN");
+    const ULONGLONG pas_essai = e ? 1000ull * (ULONGLONG)std::max(atoi(e), 0) : 0;
+    ULONGLONG essai = GetTickCount64() + pas_essai;
     suivre_defaut();
     Dev d;
     int tries = 0;
@@ -260,8 +265,10 @@ void render_thread() {
             }
             tries = 0;
         }
-        if (g_defaut_change.exchange(false) && d.depasse()) {
-            HLOG("audio", "the default output device changed: reopening");
+        const bool force = pas_essai && GetTickCount64() >= essai;
+        if (force) essai = GetTickCount64() + pas_essai;
+        if ((g_defaut_change.exchange(false) && d.depasse()) || force) {
+            HLOG("audio", force ? "RECOMP_AUDIO_REOPEN: reopening" : "the default output device changed: reopening");
             d.close();
             continue;
         }

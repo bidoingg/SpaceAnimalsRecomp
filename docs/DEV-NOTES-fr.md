@@ -434,6 +434,7 @@ python link.py                                   # après modification du runtim
 | `RECOMP_VOLUME=0..100` | volume de sortie (100 par défaut ; 0 : muet, la carte son rythme quand même l'audio du jeu) |
 | `RECOMP_NO_AUDIO=1` | pas de sortie audio : flux consommés par l'horloge virtuelle (comportement d'avant) |
 | `RECOMP_AUDIO_WAV=f.wav` | enregistre le mixage du jeu (48 kHz, stéréo, flottant, avant le volume) |
+| `RECOMP_AUDIO_REOPEN=n` | Windows : ferme et rouvre la sortie audio toutes les n secondes, comme quand le périphérique par défaut change |
 | `RECOMP_AUDIO_LOG=1` | toutes les 10 s : trames écrites, jouées, manques et crête de chaque flux ; décodeurs et paquets Opus |
 | `RECOMP_COPY_LOG=1` | octets copiés vers les petites textures (≤ 64 o) |
 | `RECOMP_NO_TEX_VIEW=1` | ignore les vues du pool de textures (permutation, niveaux, couches) |

@@ -437,6 +437,7 @@ python link.py                                   # after modifying the runtime
 | `RECOMP_VOLUME=0..100` | output volume (100 by default; 0: muted, the sound card still paces the game's audio) |
 | `RECOMP_NO_AUDIO=1` | no audio output: streams consumed by the virtual clock (the earlier behavior) |
 | `RECOMP_AUDIO_WAV=f.wav` | records the game's mix (48 kHz, stereo, float, before the volume) |
+| `RECOMP_AUDIO_REOPEN=n` | Windows: closes and reopens the audio output every n seconds, as when the default output device changes |
 | `RECOMP_AUDIO_LOG=1` | every 10 s: frames written, frames played, underruns and peak of each stream; Opus decoders and packets |
 | `RECOMP_COPY_LOG=1` | bytes copied to small textures (≤ 64 bytes) |
 | `RECOMP_NO_TEX_VIEW=1` | ignores the texture pool's views (swizzle, levels, layers) |
