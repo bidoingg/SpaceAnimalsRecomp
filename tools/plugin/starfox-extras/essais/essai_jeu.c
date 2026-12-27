@@ -129,8 +129,29 @@ static void placer_reticule(void) {
     memcpy(g_vaisseau_o + 0x1cc, &p, 12);
     g_pose[g_ent_pres].p = plus(p, fois(d, 1200)), g_pose[g_ent_loin].p = plus(p, fois(d, 2400));
 }
+// Des murs (des boîtes), que les rayons du moteur rencontrent
+static struct { V3 a, b; } g_murs[8];
+static int g_nmurs, g_rayons, g_physique_prete;
+static uint64_t g_touche[2];        // ce que désigne la réponse d'un rayon : le point touché
+static int heurter(V3 de, V3 a, V3 *ou) {   // le premier mur entre ces deux points
+    const float o[3] = {de.x, de.y, de.z}, d[3] = {a.x - de.x, a.y - de.y, a.z - de.z};
+    float pres = 2;
+    for (int m = 0; m < g_nmurs; m++) {
+        const float bas[3] = {g_murs[m].a.x, g_murs[m].a.y, g_murs[m].a.z}, haut[3] = {g_murs[m].b.x, g_murs[m].b.y, g_murs[m].b.z};
+        float t0 = 0, t1 = 1;
+        for (int i = 0; i < 3; i++) {
+            if (fabsf(d[i]) < 1e-6f) { if (o[i] < bas[i] || o[i] > haut[i]) t0 = 2; continue; }
+            const float u = (bas[i] - o[i]) / d[i], v = (haut[i] - o[i]) / d[i];
+            t0 = fmaxf(t0, fminf(u, v)), t1 = fminf(t1, fmaxf(u, v));
+        }
+        if (t0 <= t1 && t0 < pres) pres = t0;
+    }
+    if (pres > 1) return 0;
+    *ou = plus(de, fois(moins(a, de), pres));
+    return 1;
+}
 static void nouveau_monde(void) {
-    g_nents = g_ncomps = 0, g_mondes++;
+    g_nents = g_ncomps = g_nmurs = 0, g_mondes++;
     memset(g_ents, 0, 0xb8 * NB), memset(g_comps, 0, 0x58 * NB);
     g_ent_vaisseau = nouvelle_entite(v3(0, 0, 0)), g_ent_pres = nouvelle_entite(v3(1200, 0, 0)), g_ent_loin = nouvelle_entite(v3(2400, 0, 0));
     uint8_t *t = type_de(1, "script", 0, NULL);
@@ -143,6 +164,8 @@ static void nouveau_monde(void) {
     refer_entite(params + 0x30, g_ent_pres), refer_entite(params + 0x48, g_ent_loin);
     EC(g_reticule_o + 0x30, uint64_t) = adr(params);
     EC(g_combat_o + 0xe8, int32_t) = -1, g_combat_o[0xf0] = 0x12;
+    const uint64_t k = EC(g_combat_o + 0x30, uint64_t);   // les constantes de ses rayons
+    EC(k + 0x2e8, uint64_t) = 0x11110, EC(k + 0x2f8, uint8_t) = 0x11, EC(k + 0x300, uint64_t) = 0x22220, EC(k + 0x310, uint8_t) = 0x11;
     placer_reticule();
 }
 
@@ -220,6 +243,21 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
             VOIR(type == (c->x[3] == 0x240a80f ? 0x12 : 5), "type %d écrit", type);
             memcpy(ou, (void *)(uintptr_t)c->x[4], type == 0x12 ? 24 : 8);
         }
+    } else if (f == kFonctions[F_PHYSIQUE].adresse) {
+        g_physique_prete = 1;
+    } else if (f == kFonctions[F_RAYON].adresse) {
+        V3 de, a, ou;
+        memcpy(&de, (void *)(uintptr_t)a1, 12), memcpy(&a, (void *)(uintptr_t)(a1 + 24), 12);
+        g_rayons++;
+        VOIR(a0 == adr(g_vm) && g_physique_prete && fini(de) && fini(a), "rayon : physique %d", g_physique_prete);
+        VOIR(EC(a1 + 16, uint8_t) == 6 && EC(a1 + 40, uint8_t) == 6 && EC(a1 + 48, uint64_t) == 0x11110 && EC(a1 + 64, uint8_t) == 0x11 && EC(a1 + 72, uint64_t) == 0x22220 && EC(a1 + 88, uint8_t) == 0x11 &&
+             !EC(a1 + 96, uint8_t) && EC(a1 + 112, uint8_t) == 3 && !EC(a1 + 120, uint8_t) && EC(a1 + 136, uint8_t) == 3 && !EC(a1 + 144, uint8_t) && EC(a1 + 160, uint8_t) == 3, "arguments d'un rayon");
+        uint64_t r[2] = {0, 1};
+        if (heurter(de, a, &ou)) memcpy(g_touche, &ou, 12), r[0] = adr(g_touche);
+        rendre_valeur(c, 0x11, r, 16);
+    } else if (f == kFonctions[F_RAYON_OU].adresse) {
+        VOIR(EC(a1, uint64_t) == adr(g_touche) && EC(a1 + 16, uint8_t) == 0x11, "réponse d'un rayon");
+        rendre_valeur(c, 6, g_touche, 12);
     } else if (f == kFonctions[F_VARIABLE].adresse) {
         VOIR(a0 == EC(g_appli + 0xa20, uint64_t) && !strcmp((char *)(uintptr_t)a1, "sim.speed_factor"), "variable");
         VOIR(g_vregs[0][0] >= 0.1f && g_vregs[0][0] <= 1, "vitesse %f", g_vregs[0][0]);
@@ -323,6 +361,7 @@ static void etape(void) {   // une étape du jeu : les commandes, le vaisseau, l
         *m += 0.2f * (g_stick[i] - *m);
         EC(g_entree_o + 0x120 + 4 * i, float) = borne(*m * 60, -60, 60);
     }
+    g_physique_prete = 0;
     appeler(g_genre, g_vaisseau_o, 0, original_vol);
     appeler(F_RETICULE, g_reticule_o, 0, NULL);
 }
@@ -539,6 +578,116 @@ static void essai_verrou(void) {
     VOIR(!rec_vise(), "ôté d'un appui");
 }
 
+// Un mur entre le vaisseau et une cible
+static void mur(V3 a, V3 b) { g_murs[g_nmurs].a = a, g_murs[g_nmurs++].b = b; }
+static void essai_vue(void) {
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    uint8_t *derriere = motif(v3(4000, 60, 0), 1, 1), *devant = motif(v3(3500, 900, 0), 1, 1), *droite = motif(v3(3500, -900, 0), 1, 1);
+    mur(v3(2000, -200, -900), v3(2200, 200, 900));
+    passer(60, tenu);
+    VOIR(rec_vise() == fiche(devant) || rec_vise() == fiche(droite), "derrière un mur : pas prise, même en plein dans le réticule");
+    // d'un coup de stick, puis d'un autre : jamais celle qui est cachée
+    for (int i = 0; i < 6; i++) {
+        passer(60, (Mains){.boutons = B(SAR_PAD_ZL), .rx = i & 1 ? -30000 : 30000});
+        VOIR(rec_vise() && rec_vise() != fiche(derriere), "coup de stick %d : elle est cachée", i);
+        passer(60, tenu);
+    }
+    passer(50, kRien);
+    // le mur n'est plus là : la meilleure
+    g_nmurs = 0;
+    EC(fiche(devant) + 0x44, int32_t) = 0;
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    uint8_t *a = motif(v3(4000, 500, 0), 1, 1), *b = motif(v3(4300, -800, 0), 1, 1);
+    passer(900, tenu);
+    VOIR(rec_vise() == fiche(a), "en vue : prise");
+    Vise s;
+    LIRE(s, g_vise);
+    VOIR(s.atteint, "en vue, à portée : orange");
+    // un pilier passe : le verrou tient, sans mener le vaisseau dedans, et les tirs partent droit
+    mur(v3(1500, -3000, -3000), v3(1600, 400, 3000));
+    EC(g_vaisseau_o + 0x1b0, float) = 0, EC(g_entree_o + 0x118, float) = 0;
+    placer_reticule();
+    mur(v3(1500, 0, -3000), v3(1600, 700, 3000));
+    passer(400, tenu);
+    LIRE(s, g_vise);
+    VOIR(rec_vise() == fiche(a) && s.v.cachee > 6 && !s.atteint, "un pilier passe : toujours prise (%d étapes), et jaune", s.v.cachee);
+    const float l = EC(g_vaisseau_o + 0x1b0, float);
+    passer(150, tenu);
+    VOIR(EC(g_entree_o + 0x120, float) == 0 || fabsf(EC(g_vaisseau_o + 0x1b0, float)) <= fabsf(l) + 1, "le vaisseau ne va pas dans le pilier : %f puis %f", l, EC(g_vaisseau_o + 0x1b0, float));
+    g_nmurs = 0;
+    passer(200, tenu);
+    LIRE(s, g_vise);
+    VOIR(rec_vise() == fiche(a) && !s.v.cachee, "il est passé : toujours la même");
+    // caché pour de bon : l'autre
+    mur(v3(1500, 100, -3000), v3(1600, 3000, 3000));
+    passer(1100, tenu);
+    VOIR(rec_vise() == fiche(b), "cachée depuis longtemps : l'autre est prise (%llx, a %llx, b %llx ; lacet %f, cachée %d, hors %d)", (unsigned long long)rec_vise(), (unsigned long long)fiche(a), (unsigned long long)fiche(b), EC(g_vaisseau_o + 0x1b0, float), verrou().cachee, verrou().hors);
+    mur(v3(1500, -3000, -3000), v3(1600, 100, 3000));
+    passer(1100, tenu);
+    VOIR(!rec_vise(), "toutes cachées : plus rien");
+    g_nmurs = 0;
+    passer(300, tenu);
+    VOIR(rec_vise(), "de nouveau en vue : reprise");
+    // une arche : la cible se voit au travers, mais une aile toucherait le pilier de droite
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    a = motif(v3(4000, 700, 0), 1, 1);
+    passer(300, tenu);
+    LIRE(s, g_vise);
+    VOIR(rec_vise() == fiche(a) && !s.barre && fabsf(EC(g_vaisseau_o + 0x1b0, float)) > 1, "la voie est libre : suivie");
+    mur(v3(900, 200, -3000), v3(1000, 900, 3000));
+    passer(200, tenu);
+    LIRE(s, g_vise);
+    VOIR(rec_vise() == fiche(a) && !s.v.cachee && s.barre, "un pilier sur le chemin d'une aile : barré");
+    passer(300, tenu);
+    const float tourne = EC(g_entree_o + 0x120, float);
+    VOIR(rec_vise() == fiche(a) && fabsf(tourne) < 1, "toujours prise, mais le vaisseau n'est plus mené : %f", tourne);
+    g_nmurs = 0;
+    passer(800, tenu);
+    LIRE(s, g_vise);
+    VOIR(rec_vise() == fiche(a) && !s.barre, "la voie est libre de nouveau");
+    // les constantes du jeu ne sont pas là : comme avant, sans rayon
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    a = motif(v3(4000, 60, 0), 1, 1);
+    mur(v3(2000, -200, -900), v3(2200, 200, 900));
+    EC(EC(g_combat_o + 0x30, uint64_t) + 0x2f8, uint8_t) = 0;
+    const int avant = g_rayons;
+    passer(100, tenu);
+    VOIR(rec_vise() == fiche(a) && g_rayons == avant, "pas de rayon possible : prise quand même");
+    // tout est caché, toujours : les rayons ne disent rien de bon, on s'en passe
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    mur(v3(100, -9000, -9000), v3(150, 9000, 9000));
+    for (int i = 0; i < 50; i++) motif(v3(3000 + 50 * (float)i, 12 * (float)i - 300, 0), 1, 1);
+    passer(200, tenu);
+    VOIR(rec_vise() && g_vues.neuves < 0, "tout serait caché : les rayons sont laissés de côté");
+    // un boss n'est jamais caché par lui-même, et une porte n'est pas un ennemi
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    uint8_t *porte = ennemi(0x269a3f45, "cn_open", v3(4000, 0, -160), 0);
+    uint8_t *loin = motif(v3(4500, 800, 0), 1, 1);
+    passer(900, tenu);
+    VOIR(rec_vise() == fiche(loin), "un ennemi passe avant une porte");
+    EC(fiche(loin) + 0x44, int32_t) = 0;
+    passer(700, tenu);
+    VOIR(!rec_vise(), "abattu : pas la porte");
+    passer(100, kRien);
+    EC(g_vaisseau_o + 0x1b0, float) = 0, EC(g_entree_o + 0x118, float) = 0;
+    placer_reticule();
+    passer(100, tenu);
+    VOIR(rec_vise() == fiche(porte), "la porte, si le joueur la vise");
+    remettre();
+}
 static void essai_automatique(void) {
     remettre();
     regler(R_VERROU, 3);
@@ -984,6 +1133,10 @@ static void essai_bruit(void) {
             if (rand() & 1) { float x[3] = {NAN, INFINITY, 1e30f}; memcpy(o + 0x84, x, 12); }
             if (rand() % 4 == 0) EC(o + 0xa0, float) = NAN;
         }
+        for (int k = rand() % 4; k > 0; k--) {
+            const float x = (float)(rand() % 5000), y = (float)(rand() % 3000 - 1500);
+            mur(v3(x, y, -2000), v3(x + 200, y + 400, 2000));
+        }
         for (int k = 0; k < 30; k++) {
             if (g_ncomps > 10 && rand() % 4 == 0) EC(g_comps + 0x58 * (10 + rand() % (g_ncomps - 10)) + 0x44, int32_t) = 0;
             g_etranger = rand() % 9 == 0, g_pause = rand() % 15 == 0;
@@ -1022,6 +1175,7 @@ int main(int n, char **v) {
 
     essai_eteint();
     essai_verrou();
+    essai_vue();
     essai_automatique();
     essai_tirs();
     essai_boss();

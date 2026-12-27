@@ -265,7 +265,8 @@ enum {
     F_ROTATION, F_ECHELLE, F_REQUETE, F_ECRIRE,                                    // visée : fonctions du moteur appelées
     F_VOL_ARWING, F_VOL_LANDMASTER, F_VOL_SOUSMARIN, F_TOURELLE,                   // visée : gestionnaires remplacés
     F_LASER, F_LASER_LANDMASTER, F_TIR_CHARGE, F_BOMBE, F_FIN_VISEE,
-    F_VARIABLE = F_FIN_VISEE, F_EFFETS, F_NB                                       // ralenti
+    F_RAYON = F_FIN_VISEE, F_RAYON_OU, F_PHYSIQUE, F_FIN_VUE,                      // une cible est-elle en vue ? (facultatif)
+    F_VARIABLE = F_FIN_VUE, F_EFFETS, F_NB                                       // ralenti
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -295,6 +296,9 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_LASER_LANDMASTER] = {0x986c2c0, {0xd503237f, 0x6db63bef, 0x6d0133ed, 0x6d022beb}},
     [F_TIR_CHARGE] = {0x97e3c20, {0xd503237f, 0x6db63bef, 0x6d0133ed, 0x6d022beb}},
     [F_BOMBE] = {0x99902a0, {0xd503237f, 0x6db63bef, 0x6d0133ed, 0x6d022beb}},
+    [F_RAYON] = {0xb51a160, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xf90023f9}},     // physics.raycast
+    [F_RAYON_OU] = {0xb51cd10, {0x2f00e400, 0x2f00e401, 0xb4000301, 0x39404029}},  // physics.get_raycast_info_contact_position
+    [F_PHYSIQUE] = {0xb514d80, {0xf9401808, 0x529e9f09, 0x52800022, 0x72a00589}},  // physics.wait
     [F_VARIABLE] = {0xb6ad600, {0xd503237f, 0xd10103ff, 0xfd000be8, 0xa9027bfd}},  // donne une valeur à une variable du moteur
     [F_EFFETS] = {0xb9b8bc0, {0xd503237f, 0xd10303ff, 0xfd002bea, 0x6d0623e9}},    // les effets avancent (s0 : secondes)
 };
@@ -542,7 +546,7 @@ static void sur_reticule(SarCpu *c) {
             atomic_store(&g_etat_joueur, fiche);
             atomic_store(&g_pilote_ms, t ? t : 1);
         }
-        viser(c, vm, pilote, nouveau, bons, pres, loin, vu ? ecran : NULL, ns);
+        viser(c, vm, moi, pilote, nouveau, bons, pres, loin, vu ? ecran : NULL, ns);
         if (g_trace) {
             static uint64_t somme, pire, cout_dit;
             static int pas_comptes;
@@ -1159,6 +1163,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     for (int f = F_VOL_ARWING; f < F_FIN_VISEE; f++)
         visee = visee && a->override_address(fonction(f), f <= F_VOL_SOUSMARIN ? sur_vol : f == F_TOURELLE ? sur_tourelle : sur_tir);
     g_vise_sure = visee;
+    g_regarde = visee;
+    for (int f = F_RAYON; f < F_FIN_VUE; f++) g_regarde = g_regarde && intacte(f);
     const int vecteurs = a->size >= offsetof(SarPluginApi, vreg_set) + sizeof a->vreg_set && a->vreg_get && a->vreg_set;
     g_ralenti_sur = reticule && vecteurs && texte_intact(VARIABLE_VITESSE, "sim.speed_factor") && intacte(F_VARIABLE) && a->on_guest_frame(sur_presentation, NULL);
     const int effets = g_ralenti_sur && a->is_hooked(fonction(F_EFFETS)) && intacte(F_EFFETS) && a->override_address(fonction(F_EFFETS), sur_effets);

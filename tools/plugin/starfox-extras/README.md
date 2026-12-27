@@ -66,6 +66,10 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
 - the ship follows because the mod changes `move_input_adjusted` just before the vehicle's own update reads it: the game
   still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
   at the ship, the ship is led past it, not into it.
+- an enemy behind a wall or a hill is not picked. That is the game's own test, the ray it casts before a charged shot locks on.
+  When a pillar passes in front of the locked enemy the lock holds for 40 steps, but the ship stops following. It also stops
+  when a wall, an arch or a rock is on the way to the target, about a second ahead: that is the moment to steer. A boss is
+  never hidden, since it could be hidden by itself. If the ray says that everything is hidden, the mod does without it.
 - the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
   shots and bombs know how to home: they get the target itself.
 - ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.

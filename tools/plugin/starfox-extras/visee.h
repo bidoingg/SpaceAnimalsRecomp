@@ -68,6 +68,8 @@ typedef struct {
     int ferme;       // rien n'y fait de dégâts pour l'instant (un boss entre deux ouvertures)
     int bombe;       // seules une bombe ou l'explosion d'un tir chargé en font
     int boite;       // la partie visée ; sans « Enemy parts », elle change sans que la cible change
+    int grand;       // un boss, qui se cache lui-même : toujours en vue
+    int cachee;      // un mur, un pilier, une colline entre elle et le vaisseau
 } Candidat;
 typedef struct {
     V3 o, d;        // d'où l'on vise, vers où (unitaire)
@@ -86,6 +88,7 @@ typedef struct {
     int vie, vie_max, ferme, bombe, boite;
     int hors, perdu, mieux;   // étapes de suite : hors du cône ; sans cible ; à côté d'une bien meilleure (automatique)
     int close;                // étapes de suite où rien ne la blesse
+    int cachee;               // étapes de suite où quelque chose la cache
     int age;                  // étapes depuis que cette cible est prise
     int depuis;               // étapes depuis que le joueur demande un verrouillage
 } Verrou;
@@ -114,7 +117,7 @@ static int meilleur(const Axe *a, const Candidat *c, int n, float cone, const Cl
         if (seulement && !meme_ennemi(c[i].cle, *seulement)) continue;
         const V3 d = moins(c[i].p, a->o);
         const float l = norme(d), angle = ecart_angle(d, a->d);
-        if (l > a->portee || angle > (!seulement && cone > 15 && trop_loin(a, &c[i], l) ? 15 : cone)) continue;
+        if (c[i].cachee || l > a->portee || angle > (!seulement && cone > 15 && trop_loin(a, &c[i], l) ? 15 : cone)) continue;
         if (roche(&c[i]) && (!neuf || angle > 8)) continue;
         const float k = note(a, &c[i], neuf) + (roche(&c[i]) ? 9 : 0);
         if (k < s) s = k, b = i;
@@ -131,7 +134,7 @@ static int voisine(const Axe *a, const Candidat *c, int n, const Verrou *v, int 
         int pres = -1, loin = -1;
         float cout = 1e9f, tour = 1e9f;
         for (int i = 0; i < n; i++) {
-            if (meme_cle(c[i].cle, v->cle) || c[i].ferme || roche(&c[i]) != roches) continue;
+            if (meme_cle(c[i].cle, v->cle) || c[i].ferme || c[i].cachee || roche(&c[i]) != roches) continue;
             const V3 d = moins(c[i].p, a->o);
             if (norme(d) > a->portee || ecart_angle(d, a->d) > cone) continue;
             const float x = (float)sens * (replier(l0 - lacet_de(d)) + 0.01f * (tangage_de(d) - t0));
@@ -177,6 +180,7 @@ static int verrou_etape(Verrou *v, const Axe *a, const Candidat *c, int n, int v
             v->perdu++;
         }
         v->close = v->ferme && !v->perdu ? v->close + 1 : 0;
+        v->cachee = i < n && c[i].cachee ? v->cachee + 1 : 0;
         const V3 d = moins(v->p, a->o);
         v->dist = norme(d), v->angle = ecart_angle(d, a->d);
         const int derriere = scalaire(d, a->d) < 0;
@@ -195,7 +199,7 @@ static int verrou_etape(Verrou *v, const Axe *a, const Candidat *c, int n, int v
             suivante = meilleur(a, c, n, a->rails ? 47 : 70, &v->cle, 0);   // une partie vient de s'ouvrir ?
             if (suivante >= 0 && (c[suivante].ferme || meme_cle(c[suivante].cle, v->cle))) suivante = -1;
         }
-        if (v->actif && suivante < 0 && ((a->rails && derriere && !a->fige) || v->hors > (seul ? 12 : a->rails ? 21 : 300))) {
+        if (v->actif && suivante < 0 && ((a->rails && derriere && !a->fige) || v->hors > (seul ? 12 : a->rails ? 21 : 300) || v->cachee > (seul ? 12 : 40))) {
             suivante = meilleur(a, c, n, cone, NULL, 0);
             if (suivante >= 0 && meme_cle(c[suivante].cle, v->cle)) suivante = -1;
             if (suivante < 0) v->actif = 0, fait = V_LACHE;
@@ -342,7 +346,7 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     else ax = s->ax, ay = s->ay;   // plus de cible : la correction s'efface, sans viser un point qui n'existe plus
 
     // De près, l'angle s'emballe. Le sous-marin va trois fois moins vite : il a encore le temps de passer à côté.
-    const float bas = e->genre == BLUE_MARINE ? 150 : 500, haut = e->genre == BLUE_MARINE ? 500 : 1500;
+    const float bas = e->genre == BLUE_MARINE ? 300 : 500, haut = e->genre == BLUE_MARINE ? 800 : 1500;
     float veut = voulu && isfinite(ax) && isfinite(ay) ? borne(force * 1.7f, 0, 1) * marche(bas, haut, dist) : 0;
     if (!e->libre || e->genre != ARWING) veut *= 1 - marche(46, 60, fabsf(rl));
     s->poids += borne(veut - s->poids, -1 / 8.0f, 1 / 16.0f);

@@ -22,6 +22,7 @@ typedef struct {        // publié par le réticule du joueur
     int seul;           // prise par le mod de lui-même (mode automatique, bouton relâché)
     int atteint;        // un tir parti maintenant l'atteindrait
     Verrou v;
+    int barre;          // étapes : quelque chose est sur le chemin de la cible, ou vient de l'être
     V3 axe;             // la ligne du réticule
     Suite cible, reticule;
 } Vise;
@@ -99,13 +100,13 @@ static Endroit montrer(SarCpu *c, uint64_t vm, const Verrou *v, const Axe *a) {
 
 // À chaque passage du réticule du joueur. bons : ses deux cadres sont connus ; ecran : où est le lointain, NULL hors de l'image.
 // nouveau : un autre vaisseau que la dernière fois (un niveau commence) ; rien ne reste verrouillé.
-static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 pres, V3 loin, const float *ecran, uint64_t ns) {
+static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau, int bons, V3 pres, V3 loin, const float *ecran, uint64_t ns) {
     static Verrou v;
     static Candidat cibles[CIBLES_MAX];
     static int seul_avant;
     static Vise s;
     s.ns = ns, s.pilote = pilote;
-    if (nouveau) v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
+    if (nouveau) g_vues.neuves = g_vues.bouchees = 0, v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
     if (!pilote || !bons) {   // pause, cinématique : la cible attend, rien n'est montré
         atomic_store(&g_verrouille, 0);
         s.pilote = 0;
@@ -138,6 +139,8 @@ static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 
             axe_dit = ns;
         }
         const int n = voulu ? recenser(c, vm, &a, &v, reglage(R_PARTIES), cibles) : 0;
+        const uint64_t vaisseau = n ? objet_lie(c, vm, moi, 0x50, NULL) : 0, armes = vaisseau ? objet_lie(c, vm, vaisseau, 0x100, NULL) : 0;
+        if (armes) regarder(c, vm, armes, &a, &v, cibles, n);
         a.morte = v.actif && !en_vie(v.cle);
         fait = verrou_avancer(&v, &a, cibles, n, voulu, seul, seul ? 0 : geste);
         if (g_trace && v.actif && etait.actif && meme_cle(v.cle, etait.cle) && (v.vie != etait.vie || v.ferme != etait.ferme))
@@ -145,7 +148,11 @@ static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 
         const int cherche = voulu && !v.actif;
         if (cherche && !s.cherche) s.depuis = ns;
         s.v = v, s.cherche = cherche, s.seul = seul, s.axe = a.d;
-        s.atteint = v.actif && !v.ferme && !v.bombe && v.dist - v.rayon < portee_laser(&w) && v.angle <= (float)reglage(R_FLECHIR) + 1;
+        s.atteint = v.actif && !v.ferme && !v.bombe && !v.cachee && v.dist - v.rayon < portee_laser(&w) && v.angle <= (float)reglage(R_FLECHIR) + 1;
+        // Environ une seconde de vol devant lui ; le chemin libéré, il attend encore un peu avant de suivre de nouveau.
+        const int gene = v.actif && !seul && armes && chemin_barre(c, vm, armes, a.o, &v, w.genre == BLUE_MARINE ? 600 : 1400), genait = s.barre > 0;
+        s.barre = gene ? 15 : s.barre > 0 && v.actif ? s.barre - 1 : 0;
+        if (g_trace && genait != (s.barre > 0)) api->log("check path: %s", genait ? "clear again" : "something is in the way, following stops");
         if (v.actif) {
             const Endroit e = montrer(c, vm, &v, &a);
             suite_ajouter(&s.cible, ns, &e);
@@ -156,7 +163,7 @@ static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 
     }
     if (g_trace && fait != V_RIEN) {
         const char *const cause = !voulu ? "the button" : etait.actif && geste ? "a flick" : etait.actif && !en_vie(etait.cle) ? "the last one is gone"
-                                  : etait.perdu ? "the last one is no longer listed" : etait.actif ? "the last one is out of the way" : "none before";
+                                  : etait.cachee > 12 ? "something hides the last one" : etait.perdu ? "the last one is no longer listed" : etait.actif ? "the last one is out of the way" : "none before";
         const uint64_t o = fait == V_LACHE ? 0 : objet_de(v.cle.rec, v.cle.gen);
         if (!o) api->log("target released: %llx part %d after %d steps, %.0f away, %.1f degrees off (%s)", (unsigned long long)etait.cle.rec, etait.cle.partie,
                          etait.age, etait.dist, etait.angle, cause);
@@ -294,7 +301,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     Vol e = {.genre = genre, .libre = w.libre, .pos = w.pos, .axe = s.axe, .tangage = lire_f(moi + 0x1ac), .lacet = lire_f(moi + 0x1b0),
              .rail_tangage = lire_f(etat + 0x1ac), .rail_lacet = lire_f(etat + 0x1b0), .jx = borne(stick[0] * 60, -60, 60),
              .jy = borne(stick[1] * 60, -60, 60)};
-    const int voulu = vise && !s.seul && !s.v.perdu && !refus;
+    const int voulu = vise && !s.seul && !s.v.perdu && s.v.cachee < 6 && !s.barre && !refus;   // il irait dans le mur
     V3 ou = vise ? interception(w.pos, s.v.p, s.v.v, LASER_VITESSE, LASER_BOITE) : w.pos;
     if (!voulu) ecart = (Ecart){0};
     else if (genre != LANDMASTER && reglage(R_FLECHIR) >= 8) ou = ecarter(&ecart, w.pos, s.axe, ou);
@@ -327,12 +334,12 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
             const V3 la = moins(s.v.p, w.pos);
             const uint64_t app = atomic_load(&g_app);
             api->log("ship %d at (%.0f, %.0f, %.0f), %s, turned (%.1f, %.1f) from the path (%.1f, %.1f), stick (%.0f, %.0f) -> (%.0f, %.0f) %s, charge %.2f, "
-                     "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx",
+                     "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx, shield %.0f of %.0f",
                      genre, w.pos.x, w.pos.y, w.pos.z, w.libre ? "open area" : "rails", e.tangage, e.lacet, e.rail_tangage, e.rail_lacet, e.jx, e.jy,
-                     xy[0], xy[1], suit ? "following" : voulu ? "wanted" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
+                     xy[0], xy[1], suit ? "following" : voulu ? "wanted" : vise && s.barre ? "blocked" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
                      atomic_load(&g_facteur) / 1000.0, app ? lire_f(app + 0x148c) : 0, lu[0], lu[1], norme(s.axe) > 0.5f ? tangage_de(s.axe) : 0,
                      norme(s.axe) > 0.5f ? lacet_de(s.axe) : 0, vise ? s.v.dist : 0, vise ? s.v.angle : -1, vise ? tangage_de(la) : 0, vise ? lacet_de(la) : 0,
-                     (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0));
+                     (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0), lire_f(etat + 0xac), lire_f(etat + 0xa8));
             dernier = ns, etapes = ecarts = 0;
         }
     }
@@ -416,6 +423,7 @@ static const char *incliner(SarCpu *c, uint64_t vm, uint64_t arme, int genre, Va
     const uint64_t ns = maintenant_ns();
     if (!s->v.actif || !s->pilote) return "no target";
     if (s->v.perdu) return "target gone";
+    if (s->v.cachee) return "target hidden";
     if (!frais(ns, s->ns) || !frais(ns, w->ns)) return "old target";
     if (s->seul && genre != T_LASER) return "locked by itself";
     V3 p;
