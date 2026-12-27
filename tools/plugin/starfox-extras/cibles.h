@@ -1149,7 +1149,8 @@ static void dire_choc(SarCpu *c, uint64_t vm, uint64_t combat, V3 p, float avant
     }
     if (regard_de(combat, &g)) {
         const But rien = {p, 0, {0}};
-        attendre_physique(c, vm);
+        Valeur v;
+        moteur(c, F_PHYSIQUE, vm, NULL, &v);   // hors de l'étape du réticule : attendre_physique croirait l'avoir déjà fait
         for (int i = 0; i < 26 && n < 600; i++) {
             const int k = i < 13 ? i : i + 1;   // toutes les directions d'un cube, sauf aucune
             const V3 u = unitaire(v3((float)(k / 9 - 1), (float)(k / 3 % 3 - 1), (float)(k % 3 - 1)));

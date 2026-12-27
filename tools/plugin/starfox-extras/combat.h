@@ -306,8 +306,9 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     }
     static uint64_t lequel;
     static int32_t lequel_gen;
+    static float bouclier;   // (essais) ce qu'il en restait
     if (lequel != fiche || lequel_gen != lire_i(fiche + 0x40))   // un autre vaisseau n'hérite de rien
-        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0};
+        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, bouclier = 0;
     const int arwing = genre == ARWING;   // au-delà de +0x1cb, l'état de chaque véhicule a ses propres champs
     const uint64_t ns = maintenant_ns();
     Vaisseau w = {.ns = ns, .genre = genre, .libre = arwing && lire_i(etat + 0x1cc) == 1, .pos = lire_v(moi + 0x1cc),
@@ -373,7 +374,6 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         static const char *refus_avant = "";
         const float brut[2] = {lire_f(entree + 0x118), lire_f(entree + 0x11c)};
         etapes++, ecarts += !refus && memcmp(brut, stick, sizeof brut);
-        static float bouclier;
         const float reste = lire_f(etat + 0xac);
         if (reste < bouclier - 5 && bouclier - reste < 1000) dire_choc(c, vm, objet_lie(c, vm, moi, 0x100, NULL), w.pos, bouclier, reste);
         bouclier = reste;

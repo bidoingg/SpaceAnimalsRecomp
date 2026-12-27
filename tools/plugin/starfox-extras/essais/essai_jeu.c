@@ -1122,6 +1122,17 @@ static void essai_sans_suivre(void) {
     }
     g_suivre = 1, g_genre = F_VOL_ARWING;
 }
+// Un choc, le journal ouvert : ce qui est autour est dit, sans tirer de rayon avant que la physique ait fini
+static void essai_choc(void) {
+    scene(1200);
+    motif(v3(6000, 400, 60), 1, 1), un_rocher(v3(1600, 200, 0), 60, v3(0, 0, 0));
+    EC(g_etat_o + 0xac, float) = 100;
+    voler(500, NULL, 0, NULL, v3(0, 0, 0));
+    const int avant = g_rayons;
+    EC(g_etat_o + 0xac, float) = 60;
+    voler(100, NULL, 0, NULL, v3(0, 0, 0));
+    VOIR(!g_trace || g_rayons > avant, "un choc : le journal regarde autour");
+}
 static void essai_automatique(void) {
     remettre();
     regler(R_VERROU, 3);
@@ -1614,7 +1625,7 @@ int main(int n, char **v) {
     essai_champ();
     essai_obstacles();
     essai_table();
-    essai_sans_suivre(), essai_automatique();
+    essai_choc(), essai_sans_suivre(), essai_automatique();
     essai_tirs();
     essai_boss();
     essai_ralenti();
