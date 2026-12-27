@@ -14,6 +14,7 @@
 #define CIBLES_H
 
 #define CIBLES_MAX 160
+#define TOUT_LE_BOSS 99    // le numéro de partie d'un boss pris en entier : visé en un point, celui que rend .boite
 #define REQUETE_MAX 4096   // enemy_base : tous les ennemis placés, ceux qui dorment aussi, les bonus, les déclencheurs
 
 // -------------------------------------------------------------------------------------------------------- lire le jeu
@@ -430,8 +431,8 @@ static void noter_parties(SarCpu *c, uint64_t vm, Releve *r, uint64_t fiche, int
         uint64_t b = 0;
         if (boss) b = boite_boss(o, p[i].de, p[i].a);
         for (int k = p[i].de; !boss && !b && k <= p[i].a; k++) b = forme_dessous(entite_de(fiche), k);
-        Candidat q = {.cle = {fiche, gen, p[i].de}, .malus = p[i].ouverte ? p[i].malus : 1.5f, .vie = p[i].vie, .ferme = !p[i].ouverte, .bombe = p[i].bombe};
-        if (!detail) q.cle.partie = -1;
+        Candidat q = {.cle = {fiche, gen, p[i].de}, .malus = p[i].ouverte ? p[i].malus : 1.5f, .vie = p[i].vie, .ferme = !p[i].ouverte, .bombe = p[i].bombe, .boite = p[i].de};
+        if (!detail) q.cle.partie = TOUT_LE_BOSS;
         if (!detail && r->n > debut && (q.ferme || !r->c[debut].ferme)) continue;
         if (!b || !centre_forme(c, vm, b, &q.p, &q.rayon)) continue;
         if (!detail) r->n = debut;

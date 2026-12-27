@@ -288,6 +288,83 @@ static void essai_suivi(void) {
     }
 }
 
+// Le bouton relâché : quel que soit le cap, la correction s'efface sans que le vaisseau parte ailleurs
+static void essai_lacher(void) {
+    for (int k = 0; k < 48; k++) {
+        const float cap = (float)(k % 8) * 45 - 180, cote = k % 3 == 0 ? 0 : k % 3 == 1 ? 700 : -400;   // droit devant, ou un peu de côté
+        Nef n = {.genre = k % 6 >= 4 ? BLUE_MARINE : ARWING, .libre = k % 6 < 2, .rl = cap, .avance = k % 6 >= 4 ? 400 : 1200};
+        const V3 devant = v3(cosf(cap / DEG), sinf(cap / DEG), 0), gauche = v3(-devant.y, devant.x, 0);
+        Suivi s = {0};
+        V3 p = plus(fois(devant, 3500), fois(gauche, cote));
+        float x = 0, y = 0;
+        for (int i = 0; i < 60; i++) {
+            const Vol e = vol(&n, 0, 0);
+            if (!suivre(&s, &e, 1, p, 0.6f, &x, &y)) x = y = 0;
+            avancer(&n, x, y), p = plus(p, fois(devant, n.avance * ETAPE));
+        }
+        const float x0 = fabsf(x) + 0.01f, y0 = fabsf(y) + 0.01f;
+        int reste = 0;
+        for (int i = 0; i < 20; i++) {
+            const Vol e = vol(&n, 0, 0);
+            if (!suivre(&s, &e, 0, n.pos, 0.6f, &x, &y)) x = y = 0;
+            else reste++;
+            VOIR(fabsf(x) <= x0 && fabsf(y) <= y0, "cap %.0f, étape %d : stick (%.1f, %.1f) après (%.1f, %.1f)", cap, i, x, y, x0, y0);
+            avancer(&n, x, y);
+        }
+        VOIR(reste < 10, "il s'efface en %d étapes", reste);
+    }
+}
+
+// Le même combat, tourné d'un cap quelconque : les mêmes cibles, le même stick, les mêmes tirs
+static V3 tourner(V3 v, float deg) {
+    const float c = cosf(deg / DEG), s = sinf(deg / DEG);
+    return v3(c * v.x - s * v.y, s * v.x + c * v.y, v.z);
+}
+static void essai_caps(void) {
+    enum { ETAPES = 260, CAPS = 5 };
+    static const float caps[CAPS] = {0, 90, 179.9f, -90, -135};
+    for (int essai = 0; essai < 60; essai++) {
+        const int genre = essai % 4 == 3 ? BLUE_MARINE : essai % 4 == 2 ? LANDMASTER : ARWING, libre = genre == ARWING && essai % 4 == 1;
+        static float voulu[ETAPES][4];
+        float depart[5][6];
+        for (int i = 0; i < 5; i++) {
+            const float loin = hasard(2000, 6000);
+            depart[i][0] = loin, depart[i][1] = hasard(-0.5f, 0.5f) * loin, depart[i][2] = hasard(-0.15f, 0.15f) * loin;
+            depart[i][3] = hasard(-600, 1200), depart[i][4] = hasard(-300, 300), depart[i][5] = hasard(-60, 60);
+        }
+        for (int k = 0; k < CAPS; k++) {
+            Nef n = {.genre = genre, .libre = libre, .rl = caps[k], .avance = genre == ARWING ? 1200 : 400};
+            Suivi s = {0};
+            Ecart c = {0};
+            Verrou v = {0};
+            for (int i = 0; i < ETAPES; i++) {
+                Candidat q[5];
+                for (int j = 0; j < 5; j++) {
+                    const float *d = depart[j], t = (float)i * ETAPE;
+                    q[j] = (Candidat){.cle = {0x10000u + (uint64_t)j, 1, -1}, .p = tourner(v3(d[0] + d[3] * t, d[1] + d[4] * t, d[2] + d[5] * t), caps[k]), .rayon = 60, .vie = 1};
+                }
+                const Axe a = {.o = n.pos, .d = ligne(&n), .portee = 9000, .laser = 5000, .rails = !libre};
+                const int demande = i % 130 < 100;   // tenu, relâché, repris
+                verrou_avancer(&v, &a, q, 5, demande, 0, i % 50 == 40 ? 1 : 0);
+                float x = 0, y = 0;
+                const Vol e = vol(&n, 0, 0);
+                const V3 ou = v.actif ? ecarter(&c, n.pos, a.d, interception(n.pos, v.p, v.v, LASER_VITESSE, LASER_BOITE)) : n.pos;
+                if (!v.actif) c = (Ecart){0};
+                if (!suivre(&s, &e, v.actif && !v.perdu, ou, 0.6f, &x, &y)) x = y = 0;
+                const float dit[4] = {x, y, v.actif ? (float)(v.cle.rec & 7) : -1, v.angle};
+                if (!k) memcpy(voulu[i], dit, sizeof dit);
+                else VOIR(fabsf(dit[0] - voulu[i][0]) < 2.5f && fabsf(dit[1] - voulu[i][1]) < 2.5f && dit[2] == voulu[i][2],
+                          "essai %d, genre %d%s, cap %.0f, étape %d : stick (%.1f, %.1f) cible %.0f au lieu de (%.1f, %.1f) %.0f", essai, genre, libre ? " libre" : "",
+                          caps[k], i, dit[0], dit[1], dit[2], voulu[i][0], voulu[i][1], voulu[i][2]);
+                n.pos = tourner(n.pos, -caps[k]);   // (le trajet, borné dans son propre repère)
+                const float rl = n.rl;
+                n.rl = replier(rl - caps[k]), avancer(&n, x, y), n.rl = replier(n.rl + caps[k]);
+                n.pos = tourner(n.pos, caps[k]);
+            }
+        }
+    }
+}
+
 // Ce qui vient droit sur le vaisseau : il passe à côté, sans quitter une cible qui garde ses distances
 static void essai_ecart(void) {
     for (int k = 0; k < 60; k++) {
@@ -384,6 +461,8 @@ int main(void) {
     essai_tirs();
     essai_verrou();
     essai_suivi();
+    essai_lacher();
+    essai_caps();
     essai_ecart();
     essai_ralenti();
     essai_suite();

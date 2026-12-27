@@ -226,6 +226,10 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     Valeur commandes, v;
     const uint64_t entree = lien(c, vm, moi, 0xd0, &commandes) ? objet_du(&commandes) : 0;
     if (!entree) return;
+    static uint64_t lequel;
+    static int32_t lequel_gen;
+    if (lequel != fiche || lequel_gen != lire_i(fiche + 0x40))   // un autre vaisseau n'hérite de rien
+        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, ecart = (Ecart){0};
     const int arwing = genre == ARWING;   // au-delà de +0x1cb, l'état de chaque véhicule a ses propres champs
     const uint64_t ns = maintenant_ns();
     Vaisseau w = {.ns = ns, .genre = genre, .libre = arwing && lire_i(etat + 0x1cc) == 1, .pos = lire_v(moi + 0x1cc)};

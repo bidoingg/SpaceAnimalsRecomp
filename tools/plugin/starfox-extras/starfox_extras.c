@@ -853,7 +853,7 @@ static void filtre(SarPad *p, void *user) {
     prendre_bouton(p, bv, vol, &pris_v), prendre_bouton(p, br, vol, &pris_r);
     // Un appui compte à l'instant où il commence, en vol. Tenu, le bouton le reste pendant une pause ou un à-coup du jeu : la
     // cible attend.
-    if (mode != 2) atomic_store(&g_verrou_mis, 0);
+    if (mode != 2 || !bv) atomic_store(&g_verrou_mis, 0);   // (sans bouton, rien ne l'ôterait)
     else if (vol && (neufs & bv)) atomic_fetch_xor(&g_verrou_mis, 1);
     if (vol && (neufs & br)) atomic_fetch_add(&g_ralenti_appuis, 1);
     atomic_store(&g_verrou_tenu, pris_v), atomic_store(&g_ralenti_tenu, pris_r);
@@ -863,7 +863,7 @@ static void filtre(SarPad *p, void *user) {
     static int coup;             // gauche ou droite, en attente : un clic du stick peut encore l'annuler
     static int attendre;         // un clic l'incline un peu : rien ne part avant qu'il soit revenu au milieu
     static int au_milieu;        // il y est passé depuis que l'on vole : sinon, ni demi-tour ni looping
-    static int clic_avant;
+    static int clic_avant, cote;
     static uint64_t penche, clic_ms, jusque;   // jusque : une figure reste appuyée au moins jusque-là
     if (!vol) {   // menus, cinématiques : le reste de la manette tel quel
         sens = coup = au_milieu = 0, clic_avant = clic;
@@ -878,6 +878,8 @@ static void filtre(SarPad *p, void *user) {
         if (m <= 18000 && !coup) penche = t;
         if (clic && !clic_avant) attendre = 1, clic_ms = t, coup = 0;
         clic_avant = clic;
+        // D'un bord à l'autre d'un trait, le milieu passe entre deux lectures de la manette : c'est un autre coup de stick.
+        if (sens == 5 && m > 18000 && ax > ay && (p->rx < 0 ? 3 : 4) != cote) sens = 0;
         if (m < 12000) {
             au_milieu = 1;
             part = coup, coup = 0;   // parti et revenu avant l'échéance : il compte
@@ -893,7 +895,7 @@ static void filtre(SarPad *p, void *user) {
         const int demandee = (mode == 1 || mode == 3) ? pris_v : mode == 2 && atomic_load(&g_verrou_mis) && age(t, &g_verrouille_ms) < 1000;
         if (part >= 3 && (atomic_load(&g_verrouille) || demandee || !au_milieu)) {
             if (atomic_load(&g_verrouille) && au_milieu) atomic_store(&g_geste, part == 3 ? -1 : 1);
-            sens = 5, jusque = t;
+            sens = 5, jusque = t, cote = part;
         } else if (part && gestes_du_jeu) {
             sens = part, jusque = t + (uint64_t)(34 / f);
         }

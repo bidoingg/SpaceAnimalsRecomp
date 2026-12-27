@@ -681,10 +681,23 @@ static void essai_boss(void) {
     v = verrou();
     float pres = 1e9f;
     for (int i = 0; i < 6; i++) pres = fminf(pres, norme(moins(v.p, plus(g_pose[e[i]].p, v3(0, 20, 10)))));
-    VOIR(v.actif && v.cle.partie == -1 && pres < 0.1f, "le boss entier, par un endroit qui prend des dégâts : partie %d, à %f d'une boîte", v.cle.partie, pres);
+    VOIR(v.actif && v.cle.partie == TOUT_LE_BOSS && pres < 0.1f, "le boss entier, par un endroit qui prend des dégâts : partie %d, à %f d'une boîte", v.cle.partie, pres);
     const V3 une = v.p;
     passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .rx = 30000}), passer(60, tenu);
     VOIR(norme(moins(verrou().p, une)) < 0.1f, "le détail ôté, le stick n'y passe plus d'une partie à l'autre");
+    VOIR(tirer(F_TIR_CHARGE, unitaire(v3(1, 0, 0))) < 0.3f && EC(g_tir[0].o, uint64_t) == 0, "le boss entier : un tir chargé va aussi où est la marque");
+    // l'endroit visé est détruit : le suivant, sans que le mod croie que le boss a bondi
+    int la = 0;
+    for (int i = 0; i < 6; i++) if (norme(moins(une, plus(g_pose[e[i]].p, v3(0, 20, 10)))) < 0.1f) la = i;
+    const int sa_vie = *element_de(o, 1, idx[la]);
+    for (int i = 0; i < 6; i++) if (i != la) g_pose[e[i]].p = plus(g_pose[e[la]].p, v3(0, 60 + 20 * (float)i, 0));   // tout près
+    *element_de(o, 1, idx[la]) = 0;
+    for (int i = 0; i < 12; i++) {
+        passer(17, tenu);
+        VOIR(verrou().actif && norme(verrou().v) < 1, "une autre partie n'est pas un déplacement : %f", norme(verrou().v));
+    }
+    VOIR(norme(moins(verrou().p, une)) > 50, "et la marque y est");
+    *element_de(o, 1, idx[la]) = sa_vie;
     regler(R_PARTIES, 1);
     EC(o + 0x5c, int32_t) = 7;   // il meurt
     passer(700, tenu);
@@ -886,6 +899,24 @@ static void essai_relectures(void) {
     VOIR(!rec_vise(), "un nouveau vaisseau : ôté");
     passer(50, tenu), passer(400, kRien);
     VOIR(rec_vise(), "un seul appui le remet");
+
+    // le tir rapide prend le bouton du verrouillage : sans bouton, il ne reste pas mis
+    regler(R_TIR, 2);
+    passer(300, kRien);
+    VOIR(!rec_vise(), "plus de bouton : ôté");
+
+    // le stick jeté d'un bord à l'autre entre deux lectures : deux coups
+    remettre();
+    regler(R_VERROU, 1);
+    g_vitesse = 0;
+    motif(v3(3500, 0, 0), 1, 1), motif(v3(3500, -500, 0), 1, 1), motif(v3(3500, 500, 0), 1, 1);
+    passer(300, tenu);
+    const uint64_t premiere = rec_vise();
+    passer(60, (Mains){.boutons = B(SAR_PAD_ZL), .rx = 30000});
+    const uint64_t deuxieme = rec_vise();
+    passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .rx = -30000});
+    VOIR(premiere && deuxieme != premiere && rec_vise() == premiere, "à droite puis droit à gauche : retour à la première");
+    passer(50, kRien);
 
     // quelqu'un d'une autre machine : ni visée ni ralenti, et les boutons rendus
     remettre();

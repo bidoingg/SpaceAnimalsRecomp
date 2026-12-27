@@ -67,6 +67,7 @@ typedef struct {
     int vie;         // ce qu'il en reste, 0 : inconnu
     int ferme;       // rien n'y fait de dégâts pour l'instant (un boss entre deux ouvertures)
     int bombe;       // seules une bombe ou l'explosion d'un tir chargé en font
+    int boite;       // la partie visée ; sans « Enemy parts », elle change sans que la cible change
 } Candidat;
 typedef struct {
     V3 o, d;        // d'où l'on vise, vers où (unitaire)
@@ -82,7 +83,7 @@ typedef struct {
     Cle cle;
     V3 p, v;                  // le point visé, sa vitesse (unités par seconde du jeu)
     float rayon, angle, dist; // l'écart avec l'axe, la distance
-    int vie, vie_max, ferme, bombe;
+    int vie, vie_max, ferme, bombe, boite;
     int hors, perdu, mieux;   // étapes de suite : hors du cône ; sans cible ; à côté d'une bien meilleure (automatique)
     int close;                // étapes de suite où rien ne la blesse
     int age;                  // étapes depuis que cette cible est prise
@@ -144,7 +145,7 @@ static int voisine(const Axe *a, const Candidat *c, int n, const Verrou *v, int 
 
 static void verrou_poser(Verrou *v, const Candidat *c) {
     const int memes = v->actif && meme_cle(v->cle, c->cle);
-    if (!memes) *v = (Verrou){.cle = c->cle, .p = c->p, .vie_max = c->vie};
+    if (!memes) *v = (Verrou){.cle = c->cle, .p = c->p, .vie_max = c->vie, .boite = c->boite};
     v->actif = 1, v->hors = v->perdu = v->mieux = 0;
 }
 
@@ -166,9 +167,11 @@ static int verrou_etape(Verrou *v, const Axe *a, const Candidat *c, int n, int v
             const V3 bond = moins(c[i].p, v->p);
             // une téléportation, une boîte déplacée par un script : pas une vitesse
             const V3 vit = v->age > 0 && norme(bond) < 250 ? fois(bond, 1 / ETAPE) : v3(0, 0, 0);
-            v->v = v->age > 1 ? plus(fois(v->v, 0.75f), fois(vit, 0.25f)) : vit;
+            const int ailleurs = c[i].boite != v->boite;   // une autre partie du même boss : il va toujours aussi vite
+            if (!ailleurs) v->v = v->age > 1 ? plus(fois(v->v, 0.75f), fois(vit, 0.25f)) : vit;
+            v->boite = c[i].boite;
             v->p = c[i].p, v->rayon = c[i].rayon, v->vie = c[i].vie, v->ferme = c[i].ferme, v->bombe = c[i].bombe, v->perdu = 0;
-            if (v->vie > v->vie_max) v->vie_max = v->vie;
+            if (ailleurs || v->vie > v->vie_max) v->vie_max = v->vie;
             v->age++;
         } else {
             v->perdu++;
@@ -285,7 +288,7 @@ typedef struct {
     float rail_tangage, rail_lacet;        // du trajet
     float jx, jy;                          // le stick du joueur, tel que le vaisseau va le lire (-60 à 60)
 } Vol;
-typedef struct { float poids, taux, avant; int connu; } Suivi;
+typedef struct { float poids, taux, avant, ax, ay; int connu; } Suivi;   // ax, ay : la dernière correction demandée
 
 // Suivre ce qui vient droit sur soi mène dedans. À l'approche, on demande au vaisseau de passer à côté : les tirs, eux, sont
 // inclinés vers la cible. Le côté est choisi une fois : celui où la ligne de vol passe déjà, sinon par-dessus.
@@ -335,6 +338,8 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     else if (e->genre == BLUE_MARINE) ax = -vl / 0.70f, ay = -vt / 0.686f;
     else ax = -vl / 61.8f * 60, ay = (5 - vt) / 25 * 60;
     ax = borne(ax, -plafond, plafond), ay = borne(ay, -plafond, plafond);
+    if (voulu) s->ax = ax, s->ay = ay;
+    else ax = s->ax, ay = s->ay;   // plus de cible : la correction s'efface, sans viser un point qui n'existe plus
 
     // De près, l'angle s'emballe. Le sous-marin va trois fois moins vite : il a encore le temps de passer à côté.
     const float bas = e->genre == BLUE_MARINE ? 150 : 500, haut = e->genre == BLUE_MARINE ? 500 : 1500;
@@ -349,7 +354,7 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     const float tenu = sqrtf(e->jx * e->jx + e->jy * e->jy) / 60;
     float accord = 0;
     const float err = sqrtf(el * el + et * et);
-    if (tenu > 0.05f && err > 0.5f) {
+    if (voulu && tenu > 0.05f && err > 0.5f) {
         const float cx = -el / err, cy = -et / err;   // le sens du stick qui rapproche
         accord = marche(0.2f, 0.8f, (e->jx * cx + e->jy * cy) / (tenu * 60)) * marche(1.5f, 6, err);
     }
