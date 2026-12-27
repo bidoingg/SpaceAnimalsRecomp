@@ -534,7 +534,7 @@ static void essai_boutons(void) {
 }
 // Il est interrompu : tout revient, et tout de suite
 static void essai_interrompu(void) {
-    enum { PAUSE, SCENE, MORT, AUTRE, CHARGEMENT, CAMERA, ETEINT, RIEN_DESSINE, CAS };
+    enum { PAUSE, SCENE, MORT, AUTRE, CHARGEMENT, CAMERA, ETEINT, RIEN_DESSINE, A_DEUX, PERDU, CAS };
     for (int cas = 0; cas < CAS; cas++)
         for (int quand = 0; quand < 3; quand++) {
             scene_film(quand == 1);
@@ -561,13 +561,17 @@ static void essai_interrompu(void) {
             case CAMERA: g_cam_o[0xec] = 1, g_etat_o[0xdf] = 1; break;
             case ETEINT: regler(R_FILM, 0), regler(R_RALENTI, 0); break;
             case RIEN_DESSINE: g_lentille_o[0x60] = 0; break;
+            case A_DEUX: atomic_store(&g_autre_ms, g_ns / 1000000u); break;   // le réticule d'un autre est passé
+            case PERDU: g_vaisseau_o[0xb0] = 0; break;   // le vaisseau ne se trouve plus, un moment
             }
             passer(cas == CHARGEMENT || cas == RIEN_DESSINE ? 1100 : 400, kTire);
-            if (cas != ETEINT && !(cas == CAMERA && quand == 1)) VOIR(!phase() && !film_tient(g_ns), "cas %d, %d : arrêté (%d)", cas, quand, phase());
+            if (cas != ETEINT) VOIR(!phase() && !film_tient(g_ns), "cas %d, %d : arrêté (%d)", cas, quand, phase());
             if (cas == AUTRE || cas == CHARGEMENT || cas == RIEN_DESSINE) VOIR(g_vols > vols + 3, "cas %d, %d : le vaisseau vole", cas, quand);
-            if (cas == PAUSE || cas == SCENE || cas == MORT || cas == CHARGEMENT) VOIR(vitesse() == 1, "cas %d, %d : à la vitesse normale : %.2f", cas, quand, vitesse());
+            if (cas == CAMERA) VOIR(!g_jauges && !(g_etat_o[0xd8] & 1) && g_etat_o[0xdf] & 1, "pendant la scène du jeu, rien n'est rendu : jauges %d, réticule %d, caméra %d", g_jauges, g_etat_o[0xd8], g_etat_o[0xdf]);
+            if (cas == PAUSE || cas == SCENE || cas == MORT || cas == CHARGEMENT || cas == A_DEUX) VOIR(vitesse() == 1, "cas %d, %d : à la vitesse normale : %.2f", cas, quand, vitesse());
             // puis le jeu continue
-            g_pause = 0, g_tire = 0;
+            g_pause = 0, g_tire = 0, g_vaisseau_o[0xb0] = 0x12;
+            if (cas == A_DEUX) atomic_store(&g_autre_ms, 0);
             if (cas == SCENE || cas == MORT) EC(g_etat_o + 0x38, int32_t) = 3, EC(g_etat_o + 0xac, float) = 3000;
             if (cas == CHARGEMENT) g_reticule_o = composant(g_ent_loin, type_de(1, "script", 0, NULL)), refer(g_reticule_o + 0x50, g_vaisseau_o), EC(g_reticule_o + 0x30, uint64_t) = adr(calloc(1, 0x100)),
                                   refer_entite((uint8_t *)(uintptr_t)EC(g_reticule_o + 0x30, uint64_t) + 0x30, g_ent_pres), refer_entite((uint8_t *)(uintptr_t)EC(g_reticule_o + 0x30, uint64_t) + 0x48, g_ent_loin);
@@ -580,6 +584,31 @@ static void essai_interrompu(void) {
             RENDU();
             if (g_rates > rates) printf("   cas %d, %d\n", cas, quand);
         }
+}
+// Le jeu le protégeait déjà, puis cesse : le film prend la suite. Deux ennemis à la fois : c'est le sien que l'on voit
+static void essai_details(void) {
+    for (int k = 0; k < 2; k++) {
+        scene_film(0);
+        Bete *b = chasseur(v3(2500, 0, 100), v3(0, 0, 0), 40, 100);
+        passer(300, kTenu), au_ralenti();
+        g_etat_o[0xd5] = 1, abattre(b, 1), passer(300, kTenu);
+        VOIR(phase() == FILM_IMPACT, "commencé");
+        if (!k) g_etat_o[0xd5] = 0;
+        passer(300, kTenu);
+        VOIR(g_etat_o[0xd5] & 1, "toujours intouchable");
+        while (phase()) passer(5, kTenu);
+        if (k) {
+            passer(100, kTenu), g_etat_o[0xd5] = 0, passer(100, kTenu);
+            VOIR(g_etat_o[0xd5] & 1, "le jeu cesse juste après : encore un moment");
+        }
+        passer(4000, kTenu);
+        RENDU();
+    }
+    scene_film(0);
+    Bete *autre = chasseur(v3(2500, 300, 100), v3(0, 0, 0), 40, 100), *b = chasseur(v3(2700, -300, 100), v3(0, 0, 0), 40, 100);
+    passer(300, kTenu), au_ralenti();
+    abattre(autre, 2), abattre(b, 1), passer(250, kTenu);
+    VOIR(phase() && film().cle.rec == fiche(b->o), "le sien, pas celui de l'équipier");
 }
 // Le tir est dévié, l'ennemi l'évite : le film s'arrête, sans rien casser
 static void essai_survit(void) {
@@ -784,7 +813,7 @@ int main(int n, char **v) {
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_film_sur && g_film_tir_sur && g_film_flou_sur, "chargé : %d %d %d", g_film_sur, g_film_tir_sur, g_film_flou_sur);
     const int partie = n > 2 ? atoi(v[2]) : 0;   // 0 : tout ; de 1 à 4 : un quart, pour les lancer ensemble
     srand(20 + (unsigned)partie);
-    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_survit();
+    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_details(), essai_survit();
     if (!partie || partie == 2) essai_boutons(), essai_interrompu(), essai_murs(), essai_bruit_film(20);
     if (!partie || partie == 3) essai_choix(), essai_bruit_film(20);
     if (!partie || partie == 4) essai_bruit_film(40);

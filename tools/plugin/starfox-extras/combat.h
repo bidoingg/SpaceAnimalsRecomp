@@ -657,7 +657,7 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
     const uint64_t t = ns / 1000000u;
     const int film = film_tient(ns);
     const float apres = film ? -1 : film_apres(ns);
-    const int vole = mode && atomic_load(&g_pilote) && !a_plusieurs(t), permis = film || (vole && age(t, &g_pilote_ms) < 600) || (mode && apres >= 0 && apres < 0.35f);
+    const int vole = mode && atomic_load(&g_pilote) && !a_plusieurs(t), permis = !a_plusieurs(t) && (film || (vole && age(t, &g_pilote_ms) < 600) || (mode && apres >= 0 && apres < 0.35f));
     int demande = D_RIEN;
     if (film) demande = D_RIEN;
     else if (appui) demande = mode == 1 && r.actif ? D_SORTIR : D_ENTRER;

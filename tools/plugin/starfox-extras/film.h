@@ -177,6 +177,7 @@ typedef struct {
     int32_t gen;
     uint64_t vaisseau, camera;   // ce qui le mène ; la fiche de la caméra qui le suit
     int vole, dedans, libre;     // il vole, et le temps passe ; vu du cockpit ; ni figure, ni choc, ni scène : un film peut commencer
+    int scene;                   // le niveau dirige la caméra ou le vaisseau
     V3 p, oeil;                  // où il est, où est cette caméra
     Q4 oeil_q;
     float champ;
@@ -188,9 +189,11 @@ static int film_lieu(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t fiche, Lieu 
     l->gen = lire_i(fiche + 0x40);
     moteur(c, F_TEMPS, vm, NULL, &v);
     l->vole = lire_i(l->etat + 0x38) == 3 && reel(&v) > 0;
+    l->scene = (lire_o(l->etat + 0xdb) | lire_o(l->etat + 0x20f) | lire_o(l->etat + 0x210)) & 1;
     l->vaisseau = objet_lie(c, vm, moi, 0x50, NULL);
     const uint64_t cam = l->vaisseau ? objet_lie(c, vm, l->vaisseau, 0x130, NULL) : 0, k = est_type(cam, TYPE_CAMERA) ? lire64(cam + 0x30) : 0;
     if (!bonne(k)) return 1;
+    l->scene |= lire_o(cam + 0xec) & 1;
     memcpy(&v, sar_guest_ptr(k + 0x48), sizeof v);
     const uint64_t o = v.o[16] == 0x12 && resoudre(c, vm, cam, &v) ? objet_du(&v) : 0;
     if (!o) return 1;
@@ -200,8 +203,8 @@ static int film_lieu(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t fiche, Lieu 
     if (!bonne(lui) || !entite_de(lui) || !position(c, vm, entite_de(lui), &l->p)) return 1;
     l->camera = camera, l->dedans = vue_interieure(l->etat, cam);
     const uint64_t e = l->etat;
-    l->libre = l->vole && lire_o(o + 0x60) & 1 && !(lire_o(cam + 0xec) & 1) && !(lire_o(l->vaisseau + 0x218) & 1) && lire_f(e + 0xac) > 0 && !lire_i(e + 0x44) &&
-               !((lire_o(e + 0xdf) | lire_o(e + 0xdb) | lire_o(e + 0x209) | lire_o(e + 0x20a) | lire_o(e + 0x20f) | lire_o(e + 0x210)) & 1);
+    l->libre = l->vole && !l->scene && lire_o(o + 0x60) & 1 && !(lire_o(l->vaisseau + 0x218) & 1) && lire_f(e + 0xac) > 0 && !lire_i(e + 0x44) &&
+               !((lire_o(e + 0xdf) | lire_o(e + 0x209) | lire_o(e + 0x20a)) & 1);
     return 1;
 }
 // L'œil du joueur, pour que les effets ne touchent que son image (celui de l'effet du jeu qui suit la même caméra)
@@ -234,48 +237,58 @@ static void film_jauges(SarCpu *c, uint64_t vm, int montrees) {   // toutes cell
 
 // ------------------------------------------------------------------------------------------ ce qui est emprunté au jeu, et rendu
 
-// Tout ce que le film change dans l'état du vaisseau est noté ici, et rendu : à sa fin, ou dès qu'il s'interrompt. Les jauges
-// n'appartiennent pas au vaisseau : elles reviennent même si c'est un autre qui vole. Un seul fil, celui du réticule.
-static struct { uint64_t fiche; int32_t gen; int camera, intouchable, reticule, jauges, reste; } g_prets;
+// Tout ce que le film change dans l'état du vaisseau est noté ici, et rendu : à sa fin, ou dès qu'il s'interrompt, à ce vaisseau-là
+// tant qu'il existe, quel que soit celui qui vole. Pendant une scène du jeu, qui a peut-être pris les mêmes choses, tout attend sa
+// fin. Les jauges n'appartiennent pas au vaisseau : elles reviennent même si c'est un autre qui vole. Un seul fil, celui du réticule.
+static struct { uint64_t fiche; int32_t gen; int camera, intouchable, reticule, jauges, reste; } g_prets;   // reste : étapes où il est encore protégé
 
-static int film_a_rendre(void) { return g_prets.camera | g_prets.intouchable | g_prets.reticule | g_prets.jauges; }
+static int film_a_rendre(void) { return g_prets.camera | g_prets.intouchable | g_prets.reticule | g_prets.jauges | (g_prets.reste > 0); }
+static uint64_t film_prete(void) { return g_prets.fiche ? objet_de(g_prets.fiche, g_prets.gen) : 0; }   // l'état du vaisseau à qui l'on doit
 // Le réticule est un autre, mais ce vaisseau attend encore qu'on lui rende sa vue : tant que la caméra est prise, il ne semble pas voler
-static int film_a_lui(uint64_t fiche) { return fiche && film_a_rendre() && fiche == g_prets.fiche && lire_i(fiche + 0x40) == g_prets.gen; }
-static int film_le_sien(const Lieu *l) { return l->etat && l->fiche == g_prets.fiche && l->gen == g_prets.gen; }
-static Valeur film_etat(const Lieu *l) { return valeur_composant((Cle){l->fiche, l->gen, -1}); }
-static void film_emprunter(SarCpu *c, uint64_t vm, const Lieu *l) {
-    const Valeur e = film_etat(l);
-    const int sans = g_film_sans, deja = film_le_sien(l) && g_prets.intouchable, jauges = g_prets.jauges;
-    g_prets.fiche = l->fiche, g_prets.gen = l->gen, g_prets.reste = FILM_PROTEGE;
-    g_prets.intouchable = deja || (!(sans & SANS_PROTECTION) && !(lire_o(l->etat + 0xd5) & 1));
-    if (g_prets.intouchable) ecrire_booleen(c, vm, &e, P_INTOUCHABLE, 1);
-    g_prets.reticule = !(sans & SANS_RETICULE) && lire_o(l->etat + 0xd8) & 1;
-    if (g_prets.reticule) ecrire_booleen(c, vm, &e, P_RETICULE_VU, 0);
-    g_prets.camera = l->dedans && !(sans & SANS_DEHORS);   // le jeu montre alors le vaisseau, et non le cockpit
-    if (g_prets.camera) ecrire_booleen(c, vm, &e, P_CAMERA, 1);
-    g_prets.jauges = jauges || !(sans & SANS_JAUGES);
-    if (g_prets.jauges) film_jauges(c, vm, 0);
+static int film_a_lui(uint64_t fiche) { return fiche && g_prets.camera && fiche == g_prets.fiche && lire_i(fiche + 0x40) == g_prets.gen; }
+static void film_ecrire(SarCpu *c, uint64_t vm, int p, int oui) {
+    const Valeur e = valeur_composant((Cle){g_prets.fiche, g_prets.gen, -1});
+    ecrire_booleen(c, vm, &e, p, oui);
+}
+static void film_proteger(SarCpu *c, uint64_t vm, uint64_t etat) {   // le jeu ne le protège pas lui-même, ou plus
+    if (g_film_sans & SANS_PROTECTION || lire_o(etat + 0xd5) & 1) return;
+    film_ecrire(c, vm, P_INTOUCHABLE, 1), g_prets.intouchable = 1;
 }
 // La caméra et le réticule : un peu avant la fin, car ce qui est écrit ne se voit qu'à l'étape suivante
-static void film_rendre_vue(SarCpu *c, uint64_t vm, const Lieu *l) {
-    if (film_le_sien(l)) {
-        const Valeur e = film_etat(l);
-        if (g_prets.camera) ecrire_booleen(c, vm, &e, P_CAMERA, 0);
-        if (g_prets.reticule) ecrire_booleen(c, vm, &e, P_RETICULE_VU, 1);
+static void film_rendre_vue(SarCpu *c, uint64_t vm) {
+    if (film_prete()) {
+        if (g_prets.camera) film_ecrire(c, vm, P_CAMERA, 0);
+        if (g_prets.reticule) film_ecrire(c, vm, P_RETICULE_VU, 1);
     }
     g_prets.camera = g_prets.reticule = 0;
 }
+static void film_emprunter(SarCpu *c, uint64_t vm, const Lieu *l) {
+    const int sans = g_film_sans, lui = l->fiche == g_prets.fiche && l->gen == g_prets.gen, deja = lui && g_prets.intouchable, jauges = g_prets.jauges;
+    if (!lui && film_prete()) {   // un autre vaisseau que celui du dernier film : le premier retrouve tout maintenant
+        film_rendre_vue(c, vm);
+        if (g_prets.intouchable) film_ecrire(c, vm, P_INTOUCHABLE, 0);
+    }
+    g_prets.fiche = l->fiche, g_prets.gen = l->gen, g_prets.reste = FILM_PROTEGE, g_prets.intouchable = deja;
+    film_proteger(c, vm, l->etat);
+    g_prets.reticule = !(sans & SANS_RETICULE) && lire_o(l->etat + 0xd8) & 1;
+    if (g_prets.reticule) film_ecrire(c, vm, P_RETICULE_VU, 0);
+    g_prets.camera = l->dedans && !(sans & SANS_DEHORS);   // le jeu montre alors le vaisseau, et non le cockpit
+    if (g_prets.camera) film_ecrire(c, vm, P_CAMERA, 1);
+    g_prets.jauges = jauges || !(sans & SANS_JAUGES);
+    if (g_prets.jauges) film_jauges(c, vm, 0);
+}
 // À chaque étape sans film, tant qu'il reste quelque chose à rendre
 static void film_rendre_reste(SarCpu *c, uint64_t vm, const Lieu *l) {
-    if (g_prets.camera | g_prets.reticule) film_rendre_vue(c, vm, l);
+    const uint64_t o = film_prete();
+    if (l->scene || (o && (lire_o(o + 0xdb) | (lire_o(o + 0xdf) && !g_prets.camera)) & 1)) return;
+    if (g_prets.camera | g_prets.reticule) film_rendre_vue(c, vm);
     if (g_prets.jauges && l->vole) film_jauges(c, vm, 1), g_prets.jauges = 0;
-    if (!g_prets.intouchable) return;
-    if (!film_le_sien(l)) g_prets.intouchable = 0;                      // un autre vaisseau : l'état du premier est parti avec lui
-    else if (l->vole && !((lire_o(l->etat + 0xdf) | lire_o(l->etat + 0xdb)) & 1) && --g_prets.reste <= 0) {   // pas au milieu d'une scène du jeu, qui le protège peut-être aussi
-        const Valeur e = film_etat(l);
-        ecrire_booleen(c, vm, &e, P_INTOUCHABLE, 0), g_prets.intouchable = 0;
-        if (g_trace) api->log("kill cam: the ship can be hit again");
-    }
+    if (!o) g_prets.intouchable = g_prets.reste = 0;   // il n'est plus : son état est parti avec lui
+    if (g_prets.reste <= 0 || !l->vole) return;
+    film_proteger(c, vm, o);
+    if (--g_prets.reste > 0 || !g_prets.intouchable) return;
+    film_ecrire(c, vm, P_INTOUCHABLE, 0), g_prets.intouchable = 0;
+    if (g_trace) api->log("kill cam: the ship can be hit again");
 }
 
 // ---------------------------------------------------------------------------------------------------------- choisir une prise
@@ -350,7 +363,7 @@ static int film_guetter(SarCpu *c, uint64_t vm, const Lieu *l, Proie *mort) {
     for (int i = 0; i < g_guet.n; i++) {
         Proie *q = &g_guet.p[i];
         const uint64_t o = objet_de(q->cle.rec, q->cle.gen);
-        const int mode = o ? lire_i(o + 0x3c) : 0, par = o ? lire_i(o + 0x6c) : 0;
+        const int mode = o ? lire_i(o + 0x3c) : 0, par = o ? lire_i(o + 0x6c) : 0;   // par : qui l'a touché en dernier
         if (mode == 2) {
             const V3 p = v3(-lire_f(o + 0x84), -lire_f(o + 0x88), lire_f(o + 0x8c) + q->hauteur);
             const uint32_t pas = g_etape - q->vu;
@@ -358,9 +371,10 @@ static int film_guetter(SarCpu *c, uint64_t vm, const Lieu *l, Proie *mort) {
             q->disparu = 0;
         } else {
             if (!q->disparu) q->disparu = g_etape;
-            const int lui = mode == 3 && (par == 1 || par == 105 || par == 111);
-            if (!trouve && (lui || compte)) *mort = *q, trouve = 1;
-            if (lui || compte || g_etape - q->disparu > 6) continue;   // plus à guetter
+            // le sien, à coup sûr ; sinon, celui qui n'est plus là quand son compte monte, et que personne d'autre n'a touché
+            const int sien = par == 1 || par == 105 || par == 111, bon = mode == 3 && sien ? 2 : compte && (sien || !par);
+            if (bon > trouve) *mort = *q, trouve = bon;
+            if (bon || g_etape - q->disparu > 6) continue;   // plus à guetter
         }
         g_guet.p[reste++] = *q;
     }
@@ -432,7 +446,7 @@ static void film_revenir(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, int vit
         f->glisse = film_voit(c, vm, &y, de, l->oeil, 5, (Cle){0});
     }
     f->duree_retour = f->glisse ? borne(norme(moins(l->oeil, de)) / 6000, 0.40f, 0.70f) : vite ? 0.25f : 0.38f;
-    if (f->dedans) film_rendre_vue(c, vm, l);   // le cockpit doit être là quand on y revient
+    if (f->dedans) film_rendre_vue(c, vm);   // le cockpit doit être là quand on y revient
     if (g_trace) api->log("kill cam: going back after %.2f s, %s in %.2f s: %s", f->t, f->glisse ? "in one move" : "with a cut", f->duree_retour, cause);
 }
 static int film_commencer(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, uint64_t ns) {
@@ -494,7 +508,8 @@ static const char *film_mener(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, ui
     if (l->fiche != f->etat || l->gen != f->etat_gen || !l->etat) return "another ship";
     if (!l->vole) return "the game is paused, or the ship no longer flies";
     if (!l->camera || l->camera != f->camera) return "another camera";
-    if (lire_o(l->etat + 0xdf) & 1 && !f->dedans) return "the game directs the camera";
+    if (l->scene || (lire_o(l->etat + 0xdf) & 1 && !g_prets.camera && !f->dedans)) return "the game directs the scene";
+    if (a_plusieurs(ns / 1000000u)) return "someone else is flying";
     prendre();
     const uint32_t vue = g_film_vu.etape;
     const V3 de = g_film_vu.p;
@@ -515,10 +530,7 @@ static const char *film_mener(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, ui
         if (norme(v) < 6000) f->vitesse = plus(fois(f->vitesse, 0.7f), fois(v, 0.3f));
         f->cible = p;
     } else f->vitesse = fois(f->vitesse, 0.85f), f->cible = plus(f->cible, fois(f->vitesse, ETAPE));
-    if (g_prets.intouchable && !(lire_o(l->etat + 0xd5) & 1) && g_etape - f->debut > 1) {   // le jeu l'a ôté
-        const Valeur e = film_etat(l);
-        ecrire_booleen(c, vm, &e, P_INTOUCHABLE, 1);
-    }
+    film_proteger(c, vm, l->etat);   // le jeu a pu l'ôter
     const float faites = (float)(g_etape - f->debut);
     const Yeux y = f->phase < FILM_RETOUR ? film_yeux(c, vm, l) : (Yeux){.sur = 0};
     if (f->phase == FILM_APPROCHE) {
@@ -541,7 +553,7 @@ static const char *film_mener(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, ui
         else if (f->parti < 0 && f->impact > 0.42f + 1.5f * longueur) film_revenir(c, vm, f, l, 0, "it still falls");
     } else {
         f->retour += dt, f->pas_retour++;
-        if (f->retour + 2.5f * dt >= f->duree_retour && f->pas_retour > (f->dedans ? 3 : 0)) film_rendre_vue(c, vm, l);
+        if (f->retour + 2.5f * dt >= f->duree_retour && f->pas_retour > (f->dedans ? 3 : 0)) film_rendre_vue(c, vm);
         if (f->retour >= f->duree_retour + (f->dedans ? 3 * dt : 0) && ++f->arrive > (f->glisse ? 2 : 0)) return "";   // fini
     }
     if (f->phase < FILM_RETOUR) {
