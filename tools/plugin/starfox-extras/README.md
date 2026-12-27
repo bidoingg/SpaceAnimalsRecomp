@@ -8,7 +8,8 @@ effect at once, except where noted. The start screen has no preview of the marke
 |---|---|---|
 | Hit marker | A mark on the reticle when one of your shots does damage: Arwing wings, lock-on corners or a classic X | on |
 | Mark kills | A bigger orange mark with its own sound when an enemy goes down | on |
-| Sound volume | The sounds of a hit and of a kill (made by the mod: nothing comes from the game) | 60 % |
+| Sound | The sound of a hit and of a kill: a plasma punch, a quick double tap or a shield hit, all low and short (made by the mod in `sons.h`: nothing comes from this or another game). In the game's menu, each plays when you pick it | plasma punch |
+| Sound volume | How loud it is. 0: no sound | 60 % |
 | Controller kick | A short rumble with each hit, stronger with a kill | medium |
 | Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
 | Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |

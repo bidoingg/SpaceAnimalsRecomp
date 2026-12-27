@@ -19,6 +19,7 @@
 #include "icones.h"
 #include "plugin/sar_hud.h"
 #include "plugin/sar_ui.h"
+#include "sons.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -34,7 +35,7 @@ static int g_trace;
 // ------------------------------------------------------------------------------------------------------------ réglages
 
 enum {
-    R_MARQUEUR, R_STYLE, R_TAILLE, R_ABATTU, R_VOLUME, R_SECOUSSE,       // coups au but
+    R_MARQUEUR, R_STYLE, R_TAILLE, R_ABATTU, R_SON, R_VOLUME, R_SECOUSSE,   // coups au but
     R_TIR, R_CADENCE, R_STICK_DROIT, R_COURBE,                         // commandes
     R_ICONES,                                                          // icônes des boutons
     R_CHRONO, R_BANDES, R_DEV,                                         // jeu
@@ -43,6 +44,7 @@ enum {
 static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_MARQUEUR] = {"hit_marker", 1, 1},       [R_STYLE] = {"marker_style", 0, 2},
     [R_TAILLE] = {"marker_size", 1, 2},        [R_ABATTU] = {"kill_marker", 1, 1},
+    [R_SON] = {"hit_sound", 0, SONS_STYLES - 1},
     [R_VOLUME] = {"sound_volume", 60, 100},    [R_SECOUSSE] = {"controller_kick", 2, 3},
     [R_TIR] = {"rapid_fire", 1, 7},            [R_CADENCE] = {"rapid_fire_rate", 2, 2},
     [R_STICK_DROIT] = {"right_stick_moves", 1, 1}, [R_COURBE] = {"left_stick_curve", 0, 3},
@@ -196,7 +198,7 @@ static _Atomic uint64_t g_reticule, g_reticule_ms, g_reticule_calcule;   // la d
 static _Atomic uint64_t g_pilote_ms;               // la dernière image où le joueur pilotait
 static _Atomic uint64_t g_coup_ms, g_abattu_ms;   // le dernier coup au but, le dernier ennemi abattu
 static _Atomic uint64_t g_son_ms;                  // le dernier son d'un coup au but
-static int g_son_coup[3], g_son_abattu;
+static int g_son_coup[SONS_STYLES][3], g_son_abattu[SONS_STYLES];
 
 // L'âge en ms d'un instant noté par un autre fil (qui peut l'avoir noté juste après `t` : négatif) ; 0 : jamais noté.
 static int64_t age(uint64_t t, _Atomic uint64_t *quand) {
@@ -222,7 +224,7 @@ static void signaler(int genre) {
     uint64_t dernier = atomic_load(&g_son_ms);
     if (vol > 0 && (genre == M_ABATTU || ((int64_t)(t - dernier) >= 45 && atomic_compare_exchange_strong(&g_son_ms, &dernier, t)))) {
         static atomic_uint tour;
-        const int son = genre == M_ABATTU ? g_son_abattu : g_son_coup[atomic_fetch_add(&tour, 1) % 3];
+        const int k = reglage(R_SON), son = genre == M_ABATTU ? g_son_abattu[k] : g_son_coup[k][atomic_fetch_add(&tour, 1) % 3];
         if (son) hud->sound_play(son, vol * vol, 0);
     }
 }
@@ -762,44 +764,17 @@ static void filtre(SarPad *p, void *user) {
 }
 
 // -------------------------------------------------------------------------------------------------------------- les sons
-
-#define HZ 48000
-// Une onde rectangulaire, haute pendant `large` de sa période, sans composante continue
-static float carre(float phase, float large) { return (phase - floorf(phase) < large ? 1.0f : -1.0f) - (2.0f * large - 1.0f); }
-
-// Un coup : un « tic » de laser, une onde carrée qui descend, et un souffle très court à l'attaque
-static int son_coup(float hauteur) {
-    enum { N = HZ * 70 / 1000 };
-    static float s[N];
-    float phase = 0, doux = 0;
-    uint32_t alea = 0x2A6F1Bu;
-    for (int i = 0; i < N; i++) {
-        const float t = (float)i / HZ;
-        phase += (1150.0f + 1750.0f * expf(-t * 55.0f)) * hauteur / HZ;
-        alea = alea * 1664525u + 1013904223u;
-        const float souffle = ((float)(alea >> 16) / 32768.0f - 1.0f) * expf(-t * 900.0f);
-        const float env = fminf(1, t * 2000.0f) * expf(-t * 62.0f) * fminf(1, (float)(N - i) / 200.0f);
-        const float brut = carre(phase, 0.35f) * 0.55f * env + souffle * 0.45f;
-        doux += (brut - doux) * 0.55f;   // le tranchant des ondes carrées, un peu adouci
-        s[i] = doux * 0.62f;
+static void creer_sons(void) {
+    static float s[SON_ABATTU_N];
+    static const float hauteurs[3] = {1.0f, 0.965f, 1.035f};   // jamais deux fois de suite exactement le même coup
+    for (int k = 0; k < SONS_STYLES; k++) {
+        for (int v = 0; v < 3; v++) {
+            son_coup(s, k, hauteurs[v]);
+            g_son_coup[k][v] = hud->sound_create(s, SON_COUP_N, 1);
+        }
+        son_abattu(s, k);
+        g_son_abattu[k] = hud->sound_create(s, SON_ABATTU_N, 1);
     }
-    return hud->sound_create(s, N, 1);
-}
-// Un ennemi abattu : deux notes montantes sur un coup sourd
-static int son_abattu(void) {
-    enum { N = HZ * 230 / 1000 };
-    static float s[N];
-    float phase = 0, grave = 0, doux = 0;
-    for (int i = 0; i < N; i++) {
-        const float t = (float)i / HZ, note = t < 0.055f ? 1174.66f : 1760.0f, t2 = t < 0.055f ? t : t - 0.055f;
-        phase += note / HZ;
-        grave += (55.0f + 130.0f * expf(-t * 28.0f)) / HZ;
-        const float env = fminf(1, t2 * 1500.0f) * expf(-t2 * (t < 0.055f ? 12.0f : 22.0f)) * fminf(1, (float)(N - i) / 400.0f);
-        const float brut = carre(phase, 0.25f) * 0.34f * env + sinf(6.2831853f * grave) * 0.55f * expf(-t * 20.0f) * fminf(1, t * 800.0f);
-        doux += (brut - doux) * 0.6f;
-        s[i] = doux * 0.8f;
-    }
-    return hud->sound_create(s, N, 1);
 }
 
 // ------------------------------------------------------------------------------------------------------ la page du mod
@@ -861,6 +836,13 @@ static void options(const SarUiBuilder *b, void *user) {
     choix(b, R_STYLE, "Style", jeu ? "The shape of the mark. The preview below plays at half speed." : "The shape of the mark. The game's own menu (F1 > Mods) shows a preview.", styles);
     choix(b, R_TAILLE, "Size", NULL, tailles);
     bascule(b, R_ABATTU, "Mark kills", "A bigger orange mark, with its own sound and a stronger kick, when an enemy goes down.");
+    static const char *const sons[SONS_STYLES] = {[SON_PLASMA] = "Plasma punch", [SON_DOUBLE] = "Double tap", [SON_BOUCLIER] = "Shield hit"};
+    const int avant = reglage(R_SON);
+    choix(b, R_SON, "Sound", jeu ? "The sound of a hit and of a kill. It plays when you pick it." : "The sound of a hit and of a kill. In the game's own menu (F1 > Mods), it plays when you pick it.", sons);
+    if (jeu && hud && reglage(R_SON) != avant) {   // un coup, pour choisir à l'oreille
+        const float v = (float)reglage(R_VOLUME) / 100.0f;
+        if (v > 0 && g_son_coup[reglage(R_SON)][0]) hud->sound_play(g_son_coup[reglage(R_SON)][0], v * v, 0);
+    }
     double vol = reglage(R_VOLUME);
     if (b->row_range(b, kReglages[R_VOLUME].cle, "Sound volume", "The sound of a hit and of a kill. 0: no sound.", 0, 100, 5, "%.0f %%", &vol))
         changer(R_VOLUME, vol < 0 ? 0 : vol > 100 ? 100 : (int)(vol + 0.5));
@@ -930,8 +912,7 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     int icones = 0;
     hud = sar_hud_get(a);
     if (hud) {
-        g_son_coup[0] = son_coup(1.0f), g_son_coup[1] = son_coup(1.06f), g_son_coup[2] = son_coup(0.95f);
-        g_son_abattu = son_abattu();
+        creer_sons();
         hud->on_draw(dessiner, NULL);
         hud->cutscene_bars(reglage(R_BANDES));
         if (reglage(R_CHRONO) && !hud->engine_variable("eclipse.hud_show_mission_timer", "true"))
