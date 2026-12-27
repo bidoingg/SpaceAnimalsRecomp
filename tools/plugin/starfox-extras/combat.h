@@ -292,6 +292,18 @@ static void laisse(int genre, int raison) {   // une ligne toutes les 2 s au plu
     api->log("check ship %d: left alone, %s (%u times)", genre, dits[raison], n[raison]);
     dernier[raison] = t, n[raison] = 0;
 }
+// (essais) Un joueur, quand personne ne tient la manette : il pousse le stick vers la cible, à fond de loin et moins de près,
+// avec 180 ms de retard et un pouce qui n'est pas instantané.
+static void joueur_d_essai(const Vise *s, int vise, V3 pos, float xy[2]) {
+    static float vu[11][2], pouce[2];
+    static unsigned k;
+    float *q = vu[k++ % 11];
+    for (int i = 0; i < 2; i++) xy[i] = pouce[i] += 0.12f * (q[i] - pouce[i]);
+    const V3 d = moins(s->v.p, pos);
+    q[0] = vise ? -replier(lacet_de(d) - lacet_de(s->axe)) : 0, q[1] = vise ? -(tangage_de(d) - tangage_de(s->axe)) : 0;
+    const float err = sqrtf(q[0] * q[0] + q[1] * q[1]), cran = err > 12 ? 1 : err > 5 ? 0.6f : err > 2 ? 0.3f : 0.15f;
+    for (int i = 0; i < 2; i++) q[i] = err > 0.01f && err < 1000 ? q[i] / err * cran : 0;
+}
 static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static Suivi suivi;
     static Aide aide;
@@ -343,6 +355,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         : lire_i(etat + 0x7c) == 1 ? "cockpit view"   // la vue intérieure filtre et tourne le stick à sa façon
         : souris ? "mouse" : !lire_stick(c, vm, &commandes, stick) ? "no stick" : NULL;
     if (refus) stick[0] = stick[1] = 0;
+    else if (g_joueur) joueur_d_essai(&s, vise, w.pos, stick);
     // La cible perdue, il finit d'écarter le vaisseau de ce qui est devant (voir viser).
     const int finit = (!s.v.actif || s.seul) && s.voie.detour && s.pilote && frais(ns, s.ns) && reglage(R_VERROU);
     // Le vaisseau suit une copie de ce stick (-60 à 60) : c'est elle que l'on remplace.
@@ -359,9 +372,10 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     if (barre) suivi.ax = suivi.ay = 0;           // rien ne convient : ne pas finir le geste, le joueur mène seul
     const float force = (float)reglage(R_SUIVI) / 100.0f;   // un détour, lui, se fait en entier
     float xy[2] = {0};
-    const int suit = refus ? 0 : SUIVRE == AIDE ? aider(&aide, &e, voulu, ou, force, &xy[0], &xy[1])
+    int suit = refus ? 0 : SUIVRE == AIDE ? aider(&aide, &e, voulu, ou, force, &xy[0], &xy[1])
                      : suivre(&suivi, &e, voulu, ou, detour && force > 0 ? fmaxf(force, 0.6f) : force, &xy[0], &xy[1]);
     if (refus) suivi = (Suivi){0}, aide = (Aide){0};
+    else if (g_joueur && !suit) xy[0] = e.jx, xy[1] = e.jy, suit = 1;
     if (suit && !(barre && genre == LANDMASTER)) {
         const Valeur ajuste = valeur(5, xy, sizeof xy);
         ecrire(c, vm, &commandes, P_STICK_AJUSTE, &ajuste);
@@ -393,7 +407,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
             api->log("ship %d at (%.0f, %.0f, %.0f), %s, turned (%.1f, %.1f) from the path (%.1f, %.1f), stick (%.0f, %.0f) -> (%.0f, %.0f) %s, charge %.2f, "
                      "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx, shield %.0f of %.0f, in its lane (%.0f, %.0f, %.0f)",
                      genre, w.pos.x, w.pos.y, w.pos.z, w.libre ? "open area" : "rails", e.tangage, e.lacet, e.rail_tangage, e.rail_lacet, e.jx, e.jy,
-                     xy[0], xy[1], detour && suit ? "going around" : suit ? SUIVRE == AIDE ? "helping" : "following" : voulu ? "wanted" : vise && barre ? "blocked" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
+                     xy[0], xy[1], detour && suit ? "going around" : suit && (xy[0] != e.jx || xy[1] != e.jy) ? SUIVRE == AIDE ? "helping" : "following" : voulu ? "wanted" : vise && barre ? "blocked" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
                      atomic_load(&g_facteur) / 1000.0, app ? lire_f(app + 0x148c) : 0, lu[0], lu[1], norme(s.axe) > 0.5f ? tangage_de(s.axe) : 0,
                      norme(s.axe) > 0.5f ? lacet_de(s.axe) : 0, vise ? s.v.dist : 0, vise ? s.v.angle : -1, vise ? tangage_de(la) : 0, vise ? lacet_de(la) : 0,
                      (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0), lire_f(etat + 0xac), lire_f(etat + 0xa8),

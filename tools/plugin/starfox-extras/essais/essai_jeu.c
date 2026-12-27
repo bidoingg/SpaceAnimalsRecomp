@@ -1202,6 +1202,20 @@ static void essai_aide(void) {
         VOIR(ajoute() < 0.001f, "aide, %s : encore %f", i ? "vue intérieure" : "relâché", ajoute());
         EC(g_etat_o + 0x7c, int32_t) = 0;
     }
+    // Le joueur des essais dans le jeu (RECOMP_EXTRAS_PLAYER=1), sans et avec l'aide : il vise mieux avec
+    double loin[2] = {0};
+    for (int i = 0; i < 2; i++) {
+        scene(1200), g_joueur = 1, regler(R_SUIVI, i ? 60 : 0);
+        uint8_t *a = motif(v3(4000, 700, 60), 1, 1);
+        for (int k = 0; k < 400; k++) {
+            deplacer(a, v3(g_pose[g_ent_vaisseau].p.x + 4000, 900 * sinf((float)k / 50), 60 + 200 * cosf((float)k / 70)));
+            passer(17, (Mains){.boutons = B(SAR_PAD_ZL)});
+            if (k > 60) loin[i] += verrou().angle / 340;
+        }
+    }
+    printf("le joueur des essais : à %.1f degrés seul, %.1f aidé\n", loin[0], loin[1]);
+    VOIR(loin[0] < 20 && loin[1] < 0.6 * loin[0], "le joueur des essais : à %.1f degrés seul, %.1f aidé", loin[0], loin[1]);
+    g_joueur = 0, regler(R_SUIVI, 60);
     g_suivre = SEUL, g_genre = F_VOL_ARWING;
 }
 // Un choc, le journal ouvert : ce qui est autour est dit, sans tirer de rayon avant que la physique ait fini

@@ -18,6 +18,7 @@
 // le début de chaque fonction est comparé avant tout remplacement, et un écart retire la seule option concernée.
 //
 // RECOMP_EXTRAS_LOG=1 : réticule, coups au but, ennemis abattus, cibles, tirs et ralenti dans le journal (essais).
+// RECOMP_EXTRAS_PLAYER=1 : le stick gauche est poussé vers la cible verrouillée, comme par un joueur (essais sans personne).
 // RECOMP_EXTRAS_DELAY=ms : le retard de l'image sur le jeu, pour poser les marques (essais ; 16 sinon).
 #include "icones.h"
 #include "plugin/sar_hud.h"
@@ -34,7 +35,7 @@
 static const SarPluginApi *api;   // NULL dans le launcher
 static const SarHudApi *hud;      // NULL sur un runtime sans l'extension « hud »
 static const SarUiApi *ui;
-static int g_trace;
+static int g_trace, g_joueur;
 
 // ------------------------------------------------------------------------------------------------------------ réglages
 
@@ -1126,6 +1127,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     api = a;
     const char *trace = a->cfg_get("RECOMP_EXTRAS_LOG");
     g_trace = trace && *trace && *trace != '0';
+    const char *joueur = a->cfg_get("RECOMP_EXTRAS_PLAYER");
+    g_joueur = joueur && *joueur == '1';
     const char *retard = a->cfg_get("RECOMP_EXTRAS_DELAY");
     if (retard && *retard) g_retard_image = (int64_t)borne((float)atoi(retard), 0, 60) * 1000000;
     lire_reglages(lire_du_jeu, NULL);
