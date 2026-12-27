@@ -348,7 +348,7 @@ static void essai_caps(void) {
                 verrou_avancer(&v, &a, q, 5, demande, 0, i % 50 == 40 ? 1 : 0);
                 float x = 0, y = 0;
                 const Vol e = vol(&n, 0, 0);
-                const V3 ou = v.actif ? ecarter(&c, n.pos, a.d, interception(n.pos, v.p, v.v, LASER_VITESSE, LASER_BOITE)) : n.pos;
+                const V3 ou = v.actif ? ecarter(&c, n.pos, a.d, interception(n.pos, v.p, v.v, LASER_VITESSE, LASER_BOITE), v.rayon, n.avance) : n.pos;
                 if (!v.actif) c = (Ecart){0};
                 if (!suivre(&s, &e, v.actif && !v.perdu, ou, 0.6f, &x, &y)) x = y = 0;
                 const float dit[4] = {x, y, v.actif ? (float)(v.cle.rec & 7) : -1, v.angle};
@@ -377,7 +377,7 @@ static void essai_ecart(void) {
         for (int i = 0; i < 1500 && p.x > n.pos.x - 300; i++) {
             float x = 0, y = 0;
             const Vol e = vol(&n, 0, 0);
-            const V3 ou = ecarter(&c, n.pos, ligne(&n), p);
+            const V3 ou = ecarter(&c, n.pos, ligne(&n), p, 60, n.avance);
             if (!suivre(&s, &e, 1, ou, 0.6f, &x, &y)) x = y = 0;
             saut = fmaxf(saut, fmaxf(fabsf(x - ax), fabsf(y - ay))), ax = x, ay = y;
             avancer(&n, x, y);
@@ -390,10 +390,10 @@ static void essai_ecart(void) {
     Ecart c = {0};
     for (int i = 0; i < 300; i++) {   // une cible que l'on poursuit : visée en plein
         const V3 moi = v3(20.0f * (float)i, 0, 0), p = v3(20.0f * (float)i + 1500, 100, 50);
-        VOIR(norme(moins(ecarter(&c, moi, v3(1, 0, 0), p), p)) < 0.01f, "poursuite : écart à l'étape %d", i);
+        VOIR(norme(moins(ecarter(&c, moi, v3(1, 0, 0), p, 60, 1200), p)) < 0.01f, "poursuite : écart à l'étape %d", i);
     }
     c = (Ecart){0};
-    for (int i = 0; i < 20000; i++) VOIR(fini(ecarter(&c, v3(hasard(-90, 90), 0, 0), unitaire(v3(hasard(-1, 1), hasard(-1, 1), 0)), i % 40 ? v3(hasard(-400, 400), hasard(-90, 90), 0) : v3(0, 0, 0))), "écart infini");
+    for (int i = 0; i < 20000; i++) VOIR(fini(ecarter(&c, v3(hasard(-90, 90), 0, 0), unitaire(v3(hasard(-1, 1), hasard(-1, 1), 0)), i % 40 ? v3(hasard(-400, 400), hasard(-90, 90), 0) : v3(0, 0, 0), 60, 1200)), "écart infini");
 }
 
 static void essai_ralenti(void) {
@@ -458,6 +458,12 @@ static void essai_suite(void) {
 
 // Un bloc qui bouge et tourne n'importe comment : la réponse exacte est comparée à 400 instants du trajet
 static void essai_blocs(void) {
+    const Q4 droit = {0, 0, 0, 1};
+    const Bloc poutre = {.p = v3(0, 0, 0), .demi = v3(50, 1500, 50), .q = droit}, loin = {.p = v3(700, 190, 0), .demi = v3(60, 60, 60), .q = droit}, pres = {.p = v3(700, 130, 0), .demi = v3(60, 60, 60), .q = droit};
+    VOIR(heurte(&poutre, v3(-140, 1000, 0), v3(760, 1500, 0), 1.1f) == 0, "le long d'une poutre, vers elle");
+    VOIR(heurte(&poutre, v3(-140, 1000, 0), v3(-1000, 1500, 0), 1.1f) == 2, "le long d'une poutre, on s'en éloigne");
+    VOIR(heurte(&loin, v3(0, 0, 0), v3(1320, 0, 0), 1.1f) == 2, "à 130 de la ligne : libre");
+    VOIR(heurte(&pres, v3(0, 0, 0), v3(1320, 0, 0), 1.1f) <= 1, "à 70 de la ligne : non");
     int oui = 0;
     for (int i = 0; i < 20000; i++) {
         Bloc b = {.p = v3(hasard(-1500, 1500), hasard(-600, 600), hasard(-600, 600)), .demi = v3(hasard(5, 400), hasard(5, 400), hasard(5, 400)),

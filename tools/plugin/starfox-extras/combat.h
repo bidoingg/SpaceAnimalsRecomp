@@ -30,6 +30,7 @@ typedef struct {        // publié par le vaisseau du joueur
     uint64_t ns;
     int genre, libre, fige;
     V3 pos, rail;       // rail : le sens de son trajet
+    V3 milieu;          // et où passe ce trajet
 } Vaisseau;
 typedef struct {        // publié par le ralenti
     float f, reserve;
@@ -107,9 +108,11 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
     static Vise s;
     s.ns = ns, s.pilote = pilote;
     static V3 avant;
-    static float vitesse;
+    static float vitesse, tourne, monte;
+    static V3 rail;
+    static Ecart ecart;
     g_etape++;
-    if (nouveau) memset(&g_vues, 0, sizeof g_vues), vitesse = 0, v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
+    if (nouveau) memset(&g_vues, 0, sizeof g_vues), vitesse = tourne = monte = 0, v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
     if (!pilote || !bons) {   // pause, cinématique : la cible attend, rien n'est montré
         atomic_store(&g_verrouille, 0);
         s.pilote = 0;
@@ -131,8 +134,13 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         Vaisseau w;
         LIRE(w, g_vaisseau);
         const float portee = w.genre == BLUE_MARINE ? 7000.0f : w.libre ? 14000.0f : 9000.0f;
+        const float tl = replier(lacet_de(w.rail) - lacet_de(rail)) / ETAPE, tt = (tangage_de(w.rail) - tangage_de(rail)) / ETAPE;
+        if (fabsf(tl) < 120 && fabsf(tt) < 120) tourne += 0.1f * (tl - tourne), monte += 0.1f * (tt - monte);
+        else tourne = monte = 0;
+        rail = w.rail;
         Axe a = {.d = unitaire(moins(loin, pres)), .portee = portee * borne((float)reglage(R_PORTEE), 50, 150) / 100.0f, .laser = portee_laser(&w),
-                 .rails = !w.libre, .fige = w.fige, .glisse = w.genre == ARWING && !w.libre && frais(ns, w.ns) && fini(w.rail), .rail = w.rail};
+                 .rails = !w.libre, .fige = w.fige, .glisse = w.genre == ARWING && !w.libre && frais(ns, w.ns) && fini(w.rail), .rail = w.rail, .milieu = w.milieu, .tourne = tourne, .monte = monte,
+                 .vire = !frais(ns, w.ns) || !fini(w.rail) || w.genre == LANDMASTER ? 0 : w.genre == BLUE_MARINE ? 40 : w.libre ? 55 : 69};
         a.o = frais(ns, w.ns) ? w.pos : moins(pres, fois(a.d, 1200));
         const float normale = w.genre == BLUE_MARINE ? 400 : 1200, va = norme(moins(a.o, avant)) / ETAPE;
         if (vitesse < 1) vitesse = normale;
@@ -157,10 +165,9 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         if (cherche && !s.cherche) s.depuis = ns;
         s.v = v, s.cherche = cherche, s.seul = seul, s.axe = a.d;
         s.atteint = v.actif && !v.ferme && !v.bombe && !v.cachee && v.dist - v.rayon < portee_laser(&w) && v.angle <= (float)reglage(R_FLECHIR) + 1;
-        int grand = 0;
-        for (int i = 0; i < n; i++) grand |= meme_cle(cibles[i].cle, v.cle) && cibles[i].grand;
+        if (!v.actif || seul || !n || fait != V_RIEN) ecart = (Ecart){0};
         if (!v.actif || seul || !n) s.voie = (Voie){0};
-        else chercher_voie(c, vm, armes, &a, &v, grand, vitesse, w.genre != LANDMASTER, &s.voie);
+        else chercher_voie(c, vm, armes, &a, &v, vitesse, w.genre != LANDMASTER, w.genre != LANDMASTER && reglage(R_FLECHIR) >= 8 ? &ecart : NULL, &s.voie);
         if (v.actif) {
             const Endroit e = montrer(c, vm, &v, &a);
             suite_ajouter(&s.cible, ns, &e);
@@ -258,7 +265,6 @@ static void laisse(int genre, int raison) {   // une ligne toutes les 2 s au plu
 }
 static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static Suivi suivi;
-    static Ecart ecart;
     uint64_t fiche = 0;
     const uint64_t etat = objet_lie(c, vm, moi, 0xa0, &fiche);
     if (!etat || fiche != atomic_load(&g_etat_joueur)) {   // pas le vaisseau du joueur
@@ -274,11 +280,11 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static uint64_t lequel;
     static int32_t lequel_gen;
     if (lequel != fiche || lequel_gen != lire_i(fiche + 0x40))   // un autre vaisseau n'hérite de rien
-        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, ecart = (Ecart){0};
+        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0};
     const int arwing = genre == ARWING;   // au-delà de +0x1cb, l'état de chaque véhicule a ses propres champs
     const uint64_t ns = maintenant_ns();
     Vaisseau w = {.ns = ns, .genre = genre, .libre = arwing && lire_i(etat + 0x1cc) == 1, .pos = lire_v(moi + 0x1cc),
-                  .rail = vers(lire_f(etat + 0x1b0), lire_f(etat + 0x1ac))};
+                  .rail = vers(lire_f(etat + 0x1b0), lire_f(etat + 0x1ac)), .milieu = lire_v(etat + 0x190)};
     w.fige = arwing && ((lire_o(etat + 0x209) | lire_o(etat + 0x20a)) & 1);   // demi-tour, looping
     if (!fini(w.pos)) {
         laisse(genre, 4);
@@ -315,11 +321,12 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     const int detour = vise ? s.voie.detour : 0, barre = !detour && (s.voie.barre || s.v.cachee >= 6);
     const int voulu = vise && !s.seul && !s.v.perdu && !refus && (!barre || genre == LANDMASTER);
     V3 ou = vise ? interception(w.pos, s.v.p, s.v.v, LASER_VITESSE, LASER_BOITE) : w.pos;
-    if (detour) ou = plus(w.pos, fois(devier(moins(s.v.p, w.pos), detour), norme(moins(s.v.p, w.pos))));
-    if (!voulu || detour) ecart = (Ecart){0};
-    else if (genre != LANDMASTER && reglage(R_FLECHIR) >= 8) ou = ecarter(&ecart, w.pos, s.axe, ou);
+    if (detour) ou = plus(w.pos, fois(devier(moins(s.v.p, w.pos), detour), 5000));   // loin : de près, le suivi s'efface, un détour non
+    else if (vise) ou = plus(ou, s.voie.ecart);   // un peu à côté : chercher_voie l'a vérifié
+    if (barre) suivi.ax = suivi.ay = 0;           // rien ne convient : ne pas finir le geste, le joueur mène seul
+    const float force = (float)reglage(R_SUIVI) / 100.0f;   // un détour, lui, se fait en entier
     float xy[2] = {0};
-    const int suit = !refus && suivre(&suivi, &e, voulu, ou, (float)reglage(R_SUIVI) / 100.0f, &xy[0], &xy[1]);
+    const int suit = !refus && suivre(&suivi, &e, voulu, ou, detour && force > 0 ? fmaxf(force, 0.6f) : force, &xy[0], &xy[1]);
     if (refus) suivi = (Suivi){0};
     if (suit && !(barre && genre == LANDMASTER)) {
         const Valeur ajuste = valeur(5, xy, sizeof xy);
@@ -344,15 +351,16 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
             float lu[2] = {0};
             propriete(c, vm, &commandes, P_STICK_AJUSTE, &v);
             if (v.o[16] == 5) memcpy(lu, v.o, sizeof lu);
-            const V3 la = moins(s.v.p, w.pos);
+            const V3 la = moins(s.v.p, w.pos), m = moins(w.pos, w.milieu), cote = unitaire(vectoriel(w.rail, v3(0, 0, 1)));
             const uint64_t app = atomic_load(&g_app);
             api->log("ship %d at (%.0f, %.0f, %.0f), %s, turned (%.1f, %.1f) from the path (%.1f, %.1f), stick (%.0f, %.0f) -> (%.0f, %.0f) %s, charge %.2f, "
-                     "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx, shield %.0f of %.0f",
+                     "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx, shield %.0f of %.0f, in its lane (%.0f, %.0f, %.0f)",
                      genre, w.pos.x, w.pos.y, w.pos.z, w.libre ? "open area" : "rails", e.tangage, e.lacet, e.rail_tangage, e.rail_lacet, e.jx, e.jy,
                      xy[0], xy[1], detour && suit ? "going around" : suit ? "following" : voulu ? "wanted" : vise && barre ? "blocked" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
                      atomic_load(&g_facteur) / 1000.0, app ? lire_f(app + 0x148c) : 0, lu[0], lu[1], norme(s.axe) > 0.5f ? tangage_de(s.axe) : 0,
                      norme(s.axe) > 0.5f ? lacet_de(s.axe) : 0, vise ? s.v.dist : 0, vise ? s.v.angle : -1, vise ? tangage_de(la) : 0, vise ? lacet_de(la) : 0,
-                     (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0), lire_f(etat + 0xac), lire_f(etat + 0xa8));
+                     (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0), lire_f(etat + 0xac), lire_f(etat + 0xa8),
+                     scalaire(m, w.rail), scalaire(m, cote), scalaire(m, vectoriel(cote, w.rail)));
             dernier = ns, etapes = ecarts = 0;
         }
     }

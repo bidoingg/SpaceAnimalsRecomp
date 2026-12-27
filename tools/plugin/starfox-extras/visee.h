@@ -80,6 +80,9 @@ typedef struct {
     int morte;      // l'ennemi verrouillé n'existe plus : inutile d'attendre qu'il reparaisse
     int glisse;     // l'Arwing sur ses rails : il va plus de côté que son angle ne le dit
     V3 rail;        // la direction de ces rails
+    V3 milieu;      // et où ils passent
+    float tourne, monte;   // de combien ils tournent, degrés par seconde
+    float vire;     // degrés par seconde dont le nez tourne ; 0 : ce n'est pas lui qui mène
 } Axe;
 
 typedef struct {
@@ -299,7 +302,7 @@ typedef struct { float poids, taux, avant, ax, ay; int connu; } Suivi;   // ax, 
 // Suivre ce qui vient droit sur soi mène dedans. À l'approche, on demande au vaisseau de passer à côté : les tirs, eux, sont
 // inclinés vers la cible. Le côté est choisi une fois : celui où la ligne de vol passe déjà, sinon par-dessus.
 typedef struct { float dist, vers; V3 cote; int connu, choisi; } Ecart;
-static V3 ecarter(Ecart *e, V3 pos, V3 axe, V3 cible) {
+static V3 ecarter(Ecart *e, V3 pos, V3 axe, V3 cible, float rayon, float vitesse) {
     const V3 d = moins(cible, pos);
     const float dist = norme(d);
     if (e->connu && fabsf(e->dist - dist) < 250) e->vers += 0.15f * ((e->dist - dist) / ETAPE - e->vers);
@@ -314,7 +317,8 @@ static V3 ecarter(Ecart *e, V3 pos, V3 axe, V3 cible) {
         const V3 u = unitaire(d), ligne = moins(fois(axe, scalaire(d, axe)), d), l = moins(ligne, fois(u, scalaire(ligne, u)));
         e->cote = norme(l) > 60 ? unitaire(l) : unitaire(moins(v3(0, 0, 1), fois(u, u.z))), e->choisi = 1;
     }
-    return plus(cible, fois(e->cote, 230 * k));
+    // Assez pour une aile et la moitié de la cible ; plus si elle vient aussi vers lui : ils se croisent avant qu'il y soit
+    return plus(cible, fois(e->cote, borne(fmaxf(230, rayon + 150) * fmaxf(1, e->vers / fmaxf(vitesse, 100)), 230, 700) * k));
 }
 
 // Une étape. Le stick ne donne pas une vitesse mais un angle par rapport au trajet (40,8 degrés au plus pour l'Arwing) : on
@@ -392,18 +396,24 @@ static float heurte(const Bloc *b, V3 de, V3 a, float duree) {
         const float u = (-m[i] - oo[i]) / dd[i], w = (m[i] - oo[i]) / dd[i];
         t0 = fmaxf(t0, fminf(u, w)), t1 = fminf(t1, fmaxf(u, w));
     }
-    if (dedans) return scalaire(o, d) < 0 ? 0 : 2;   // déjà contre lui : s'en éloigne-t-il ?
+    if (dedans) {   // déjà contre lui : s'éloigne-t-il de la face la plus proche ?
+        int f = 0;
+        for (int i = 1; i < 3; i++)
+            if (m[i] - fabsf(oo[i]) < m[f] - fabsf(oo[f])) f = i;
+        return oo[f] * dd[f] < 0 ? 0 : 2;
+    }
     return t0 <= t1 ? t0 : 2;
 }
 static inline V3 vers(float lacet, float tangage) {   // l'inverse de lacet_de et tangage_de
     return v3(cosf(tangage / DEG) * cosf(lacet / DEG), cosf(tangage / DEG) * sinf(lacet / DEG), sinf(tangage / DEG));
 }
 // Les détours essayés quand la voie est prise, en degrés à côté de la cible
-static const float kDetours[][2] = {{6, 0}, {-6, 0}, {0, 6}, {0, -6}, {12, 0}, {-12, 0}, {0, 12}, {9, 9}, {-9, 9}, {0, -12}, {18, 0}, {-18, 0}, {0, 18}, {14, 14}, {-14, 14}, {26, 0}, {-26, 0}, {0, 26}, {0, -20}, {34, 0}, {-34, 0}};
+static const float kDetours[][2] = {{6, 0}, {-6, 0}, {0, 6}, {0, -6}, {12, 0}, {-12, 0}, {0, 12}, {9, 9}, {-9, 9}, {0, -12}, {18, 0}, {-18, 0}, {0, 18}, {14, 14}, {-14, 14}, {26, 0}, {-26, 0}, {0, 26}, {0, -20}, {34, 0}, {-34, 0}, {42, 0}, {-42, 0}, {0, 34}, {0, -32}};
 enum { DETOURS = sizeof kDetours / sizeof *kDetours };
 typedef struct {
     int barre;       // étapes : quelque chose est sur la voie de la cible, ou vient de l'être ; le vaisseau ne la suit plus
     int detour;      // il passe à côté : lequel, plus un ; 0 : aucun ne convient, il attend
+    V3 ecart;        // ce que l'on ajoute au point visé, pour ne pas foncer dans la cible : vérifié avec la voie
 } Voie;
 
 // ------------------------------------------------------------------------------------------------------------ le ralenti
