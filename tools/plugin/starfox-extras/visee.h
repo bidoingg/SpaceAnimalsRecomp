@@ -81,11 +81,16 @@ typedef struct {
     int glisse;     // l'Arwing sur ses rails : il va plus de côté que son angle ne le dit
     V3 rail;        // la direction de ces rails
     V3 milieu;      // et où ils passent
-    int large;      // son couloir est plus large ici
+    int couloir;    // le jeu retient ce vaisseau au bord d'un couloir
+    int large, haute;   // qui est plus large, plus haut ici
     float tourne, monte;   // de combien ils tournent, degrés par seconde
     float vire;     // degrés par seconde dont le nez tourne ; 0 : ce n'est pas lui qui mène
 } Axe;
 #define VIRE_SOUSMARIN 40.0f
+#define TOUR_SOUSMARIN 50.0f   // sa coque, un cylindre arrondi de 25, et un peu plus
+#ifndef MINCE
+#define MINCE 40.0f
+#endif
 
 typedef struct {
     int actif;
@@ -298,6 +303,7 @@ typedef struct {
     float tangage, lacet;                  // du vaisseau par rapport à son trajet
     float rail_tangage, rail_lacet;        // du trajet
     float jx, jy;                          // le stick du joueur, tel que le vaisseau va le lire (-60 à 60)
+    int sans;                              // plus de cible : il ne fait que finir un détour, et ne va contre aucun geste
 } Vol;
 typedef struct { float poids, taux, avant, ax, ay; int connu; } Suivi;   // ax, ay : la dernière correction demandée
 
@@ -373,8 +379,11 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
         accord = marche(0.2f, 0.8f, (e->jx * cx + e->jy * cy) / (tenu * 60)) * marche(1.5f, 6, err);
     }
     const float libre = 1 - marche(0.15f, 0.65f, tenu), w = s->poids * (accord > libre ? accord : libre);
-    *sx = borne(e->jx + w * ax, -60, 60);
-    *sy = borne(e->jy + w * ay, -60, 60);
+    // Plus de cible : là où il pousse, même à peine, rien ne va contre lui.
+    const float wx = w * (e->sans && ax * e->jx < 0 ? 1 - marche(0.05f, 0.2f, fabsf(e->jx) / 60) : 1);
+    const float wy = w * (e->sans && ay * e->jy < 0 ? 1 - marche(0.05f, 0.2f, fabsf(e->jy) / 60) : 1);
+    *sx = borne(e->jx + wx * ax, -60, 60);
+    *sy = borne(e->jy + wy * ay, -60, 60);
     return 1;
 }
 
