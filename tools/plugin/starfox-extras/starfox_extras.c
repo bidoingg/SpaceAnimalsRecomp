@@ -865,7 +865,7 @@ static void options(const SarUiBuilder *b, void *user) {
     b->section(b, "Buttons on screen");
     static const char *const icones[] = {"Match my controller", "Nintendo Switch", "PlayStation", "Xbox", "As in the game"};
     choix(b, R_ICONES, "Button icons", "Match my controller: the button you really press, as your controller shows it, also after you remap it. "
-          "Pick a brand if yours is taken for another. As in the game: the Switch's names, whatever your mapping. A text already on screen may keep its old icon until it is shown again.", icones);
+          "Pick a brand if yours is taken for another. As in the game: the Switch's names, whatever your mapping.", icones);
 
     b->section(b, "The game");
     bascule(b, R_CHRONO, "Mission timer", "Shows the time spent in the mission. Takes effect the next time the game starts.");
