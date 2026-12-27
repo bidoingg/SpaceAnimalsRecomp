@@ -45,7 +45,7 @@ static int nouvelle_entite(V3 p) {
     const int i = g_nents++;
     uint8_t *e = g_ents + 0xb8 * i;
     EC(e + 0x50, int32_t) = 100 + i;
-    EC(e + 0x70, uint64_t) = adr(calloc(8, 2));
+    EC(e + 0x70, uint64_t) = adr(calloc(32, 2));
     EC(g_liens + 16 * i + 0xa, uint16_t) = 0xffff, EC(g_liens + 16 * i + 0xc, uint16_t) = 0xffff;
     g_pose[i] = (Pose){p, v3(1, 1, 1), {0, 0, 0, 1}};
     return i;
@@ -173,7 +173,7 @@ static void nouveau_monde(void) {
     memset(g_ents, 0, 0xb8 * NB), memset(g_comps, 0, 0x58 * NB);
     g_ent_vaisseau = nouvelle_entite(v3(0, 0, 0)), g_ent_pres = nouvelle_entite(v3(1200, 0, 0)), g_ent_loin = nouvelle_entite(v3(2400, 0, 0));
     uint8_t *t = type_de(1, "script", 0, NULL);
-    g_etat_o = composant(g_ent_vaisseau, t), g_entree_o = composant(g_ent_vaisseau, t), g_combat_o = composant(g_ent_vaisseau, t);
+    g_etat_o = composant(g_ent_vaisseau, type_de(TYPE_ARWING, "arwing_state", 0, NULL)), g_entree_o = composant(g_ent_vaisseau, t), g_combat_o = composant(g_ent_vaisseau, t);
     g_vaisseau_o = composant(g_ent_vaisseau, t), g_reticule_o = composant(g_ent_loin, t), g_arme_o = composant(g_ent_vaisseau, t);
     EC(g_etat_o + 0x38, int32_t) = 3;
     refer(g_vaisseau_o + 0xa0, g_etat_o), refer(g_vaisseau_o + 0xd0, g_entree_o), refer(g_vaisseau_o + 0x100, g_combat_o);
@@ -201,8 +201,24 @@ static uint64_t vivant(uint64_t v) {
     const uint64_t f = EC(v, uint64_t);
     return f && EC(f + 0x40, int32_t) == EC(v + 8, int32_t) && EC(f + 0x44, int32_t) == -1 ? f : 0;
 }
-static float *champ_ecrit(uint64_t o, uint64_t cle) {
-    return cle == 0xa0e837 ? &EC(o + 0x120, float) : cle == 0xa0e036 ? &EC(o + 0x118, float) : cle == 0x240a80f ? &EC(o + 0xe0, float) : NULL;
+static const struct { uint32_t cle, ou; uint8_t type, n; } kEcrits[] = {   // les propriétés que le greffon écrit
+    {0xa0e837, 0x120, 5, 8}, {0xa0e036, 0x118, 5, 8}, {0x240a80f, 0xe0, 0x12, 24}, {0x601c07, 0x54, 3, 1}, {0xc0a016, 0xd8, 6, 12}, {0x602510, 0x5d, 3, 1}};
+static uint32_t champ_ecrit(uint64_t cle) {
+    for (size_t i = 0; i < sizeof kEcrits / sizeof *kEcrits; i++)
+        if (kEcrits[i].cle == cle) return (uint32_t)i;
+    return UINT32_MAX;
+}
+// Les fonctions des scripts : leur premier argument est l'adresse d'un mot qui contient la machine
+static int g_panneau[9];                 // ce que le greffon a demandé en dernier : -1 rien, 0 caché, 1 montré
+static int g_demandes;                   // combien de fois
+static struct { uint64_t modele; int n, effaces; char dits[24][64]; float valeurs[24][2]; } g_lumieres[4];   // par modèle, depuis le dernier effacement
+static int g_nlumieres, g_original_vu;   // l'original est passé (depuis que l'on a remis à 0)
+static int lumieres_de(uint64_t modele) {
+    for (int i = 0; i < g_nlumieres; i++)
+        if (g_lumieres[i].modele == modele) return i;
+    if (g_nlumieres == 4) g_nlumieres = 0;
+    memset(&g_lumieres[g_nlumieres], 0, sizeof *g_lumieres), g_lumieres[g_nlumieres].modele = modele;
+    return g_nlumieres++;
 }
 static void salir(SarCpu *c) { for (int i = 1; i < 19; i++) c->x[i] = 0xdead0000u + (uint64_t)i; c->x[30] = 0xdead; g_vregs[0][0] = 77; }
 static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
@@ -238,29 +254,49 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         else if (cle == 0x20340d) rendre_valeur(c, 1, &EC(o + 0x6c, int32_t), 4);
         else if (cle == 0xa0e036) rendre_valeur(c, 5, &EC(o + 0x118, float), 8);
         else if (cle == 0xa0e837) rendre_valeur(c, 5, &EC(o + 0x120, float), 8);
+        else if (cle == 0x601c07) rendre_valeur(c, 3, &EC(o + 0x54, uint8_t), 1);
         else VOIR(0, "propriété inconnue %llx", (unsigned long long)cle);
     } else if (f == kFonctions[F_COMPOSANT].adresse) rend = vivant(a0);
     else if (f == kFonctions[F_REQUETE].adresse) {
         g_recherches++;
-        VOIR(EC(a0 + 0x18, uint32_t) == 0x8bea816f && EC(a0 + 8, uint64_t) == adr(g_moteur) && !strcmp((char *)(uintptr_t)EC(a0 + 0x10, uint64_t), "enemy_base.vscript"), "requête");
+        const uint32_t veut = EC(a0 + 0x18, uint32_t);
+        VOIR((!EC(a0, uint64_t) || EC(a0, uint64_t) == adr(g_vm)) && EC(a0 + 8, uint64_t) == adr(g_moteur) && (veut != 0x8bea816f || !strcmp((char *)(uintptr_t)EC(a0 + 0x10, uint64_t), "enemy_base.vscript")), "requête %x : %llx %llx « %.20s »", veut, (unsigned long long)EC(a0, uint64_t), (unsigned long long)EC(a0 + 8, uint64_t), (char *)(uintptr_t)EC(a0 + 0x10, uint64_t));
+        VOIR(veut == 0x8bea816f || veut == 0xfcf971ba || veut == 0x1efc502d, "requête d'un type inconnu : %x", veut);
         for (int j = 0; j < g_ncomps; j++) {
             const uint64_t fi = adr(g_comps + 0x58 * j), o = EC(fi, uint64_t);
             const uint64_t t = EC(o, uint64_t), l = EC(t + 0x128, uint64_t);
             int est = 0;
-            for (int i = 0; i < EC(t + 0x130, int32_t); i++) est |= EC(l + 4 * (uint64_t)i, uint32_t) == 0x8bea816f;
+            for (int i = 0; i < EC(t + 0x130, int32_t); i++) est |= EC(l + 4 * (uint64_t)i, uint32_t) == veut;
             if (EC(fi + 0x44, int32_t) != -1 || !est) continue;
             if ((int)rend < EC(a0 + 0x68, int32_t)) EC(EC(a0 + 0x60, uint64_t) + 8 * rend, uint64_t) = fi;
             rend++;
         }
     } else if (f == kFonctions[F_ECRIRE].adresse) {
         const uint64_t v = vivant(a1), o = v ? EC(v, uint64_t) : 0;
-        float *ou = o ? champ_ecrit(o, c->x[3]) : NULL;
-        VOIR(ou != NULL && a0 == adr(g_vm), "écriture de %llx", (unsigned long long)c->x[3]);
-        if (ou) {
-            const uint8_t type = EC(c->x[4] + 16, uint8_t);
-            VOIR(type == (c->x[3] == 0x240a80f ? 0x12 : 5), "type %d écrit", type);
-            memcpy(ou, (void *)(uintptr_t)c->x[4], type == 0x12 ? 24 : 8);
+        const uint32_t e = champ_ecrit(c->x[3]);
+        VOIR(o && e != UINT32_MAX && a0 == adr(g_vm), "écriture de %llx", (unsigned long long)c->x[3]);
+        if (o && e != UINT32_MAX) {
+            VOIR(EC(c->x[4] + 16, uint8_t) == kEcrits[e].type, "type %d écrit dans %x", EC(c->x[4] + 16, uint8_t), kEcrits[e].cle);
+            memcpy((void *)(uintptr_t)(o + kEcrits[e].ou), (void *)(uintptr_t)c->x[4], kEcrits[e].n);
         }
+    } else if (f == kFonctions[F_PANNEAUX].adresse) {
+        const int32_t quel = EC(a1, int32_t);
+        VOIR(EC(a0, uint64_t) == adr(g_vm) && EC(a1 + 16, uint8_t) == 1 && EC(a1 + 40, uint8_t) == 3 && (quel == 0 || quel == 6 || quel == 8), "panneau %d", quel);
+        if (quel >= 0 && quel < 9) g_panneau[quel] = EC(a1 + 24, uint8_t) & 1, g_demandes++;
+    } else if (f == kFonctions[F_LUMIERE].adresse || f == kFonctions[F_LUMIERE_CORPS].adresse) {
+        VOIR(EC(a0, uint64_t) == adr(g_vm) && EC(a1 + 16, uint8_t) == 0xf && EC(a1 + 40, uint8_t) == 0xf && (EC(a1 + 64, uint8_t) == 4 || EC(a1 + 64, uint8_t) == 5), "arguments d'une lumière");
+        VOIR(EC(EC(instance_courante(), uint64_t) + 0x30, uint32_t) == (f == kFonctions[F_LUMIERE].adresse ? 0xc0c4b17u : 0xa4714du) && g_original_vu, "sur le mauvais modèle, ou avant lui");
+        char mot[64];
+        snprintf(mot, sizeof mot, "%s %s", (char *)(uintptr_t)EC(a1, uint64_t), (char *)(uintptr_t)EC(a1 + 24, uint64_t));
+        const int m = lumieres_de(instance_courante());
+        int k = 0;
+        while (k < g_lumieres[m].n && strcmp(g_lumieres[m].dits[k], mot)) k++;
+        VOIR(k < 24, "trop de lumières");
+        if (k < 24) memcpy(g_lumieres[m].dits[k], mot, sizeof mot), memcpy(g_lumieres[m].valeurs[k], (void *)(uintptr_t)(a1 + 48), 8), g_lumieres[m].n = k < g_lumieres[m].n ? g_lumieres[m].n : k + 1;
+    } else if (f == kFonctions[F_SANS_LUMIERE].adresse || f == kFonctions[F_SANS_LUMIERE_CORPS].adresse) {
+        VOIR(EC(a0, uint64_t) == adr(g_vm) && !g_original_vu, "effacer : avant l'original");
+        const int m = lumieres_de(instance_courante());
+        g_lumieres[m].n = 0, g_lumieres[m].effaces++;
     } else if (f == kFonctions[F_PHYSIQUE].adresse) {
         g_physique_prete = 1, EC(g_appli + 0x9f0, uint64_t) = g_physique;
     } else if (f == kFonctions[F_RAYON].adresse) {
@@ -293,7 +329,7 @@ static uint64_t g_ici;
 static Valeur g_tir[4];
 static void (*g_origine)(SarCpu *);
 static uint64_t f_original(SarCpu *c) {
-    g_avant_original = *c;
+    g_avant_original = *c, g_original_vu = 1;
     if (g_origine) g_origine(c);
     return c->x[0];
 }
@@ -349,13 +385,13 @@ static void appeler(int f, const uint8_t *script, uint64_t x1, void (*origine)(S
     c.x[0] = adr(&g_ctx), c.x[1] = x1, c.sp = 0;
     c.pc = g_ici = fonction(f);
     EC(g_vm + 0x18, uint64_t) = adr(script);
-    g_origine = origine;
+    g_origine = origine, g_original_vu = 0;
     const SarCpu avant = c;
     for (int i = g_nrempl - 1; i >= 0; i--)
         if (g_rempl[i].adresse == g_ici) {
             g_rempl[i].fn(&c);
             for (int k = 0; k < 31; k++)
-                VOIR(g_avant_original.x[k] == avant.x[k] || (k == 1 && x1 && f >= F_LASER), "main+0x%x : x%d perdu avant l'original (%llx)", kFonctions[f].adresse, k, (unsigned long long)g_avant_original.x[k]);
+                VOIR(g_avant_original.x[k] == avant.x[k] || (k == 1 && x1 && f >= F_LASER && f < F_FIN_VISEE), "main+0x%x : x%d perdu avant l'original (%llx)", kFonctions[f].adresse, k, (unsigned long long)g_avant_original.x[k]);
             return;
         }
     if (origine) origine(&c);
@@ -1601,6 +1637,7 @@ int main(int n, char **v) {
     strcpy((char *)g_mem + TYPE_ENNEMI, "enemy_base.vscript"), strcpy((char *)g_mem + VARIABLE_VITESSE, "sim.speed_factor");
     strcpy((char *)g_mem + kProprietes[P_CIBLE].nom, "DBG_target"), strcpy((char *)g_mem + kProprietes[P_STICK].nom, "move_input");
     strcpy((char *)g_mem + kProprietes[P_STICK_AJUSTE].nom, "move_input_adjusted");
+    strcpy((char *)g_mem + kProprietes[P_VISIBLE].nom, "visible"), strcpy((char *)g_mem + kProprietes[P_PIVOT].nom, "pivot_position");
     uint8_t *h = calloc(1, 0x40);
     EC(g_mem + 0xf0ac058, uint64_t) = adr(g_moteur), EC(g_moteur + 0xd0, uint64_t) = adr(g_ents), EC(g_moteur + 0xd8, uint64_t) = adr(g_comps);
     EC(g_moteur + 0xe8, uint64_t) = adr(h), EC(h + 0x38, uint64_t) = adr(g_liens);

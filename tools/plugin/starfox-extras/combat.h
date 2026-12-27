@@ -398,15 +398,24 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         }
     }
 }
+static int cockpit_voulu(void);   // cockpit.h : ce que montre la vue intérieure, et où
+static int cockpit_dedans(SarCpu *c, uint64_t vm, uint64_t moi);
+static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans);
 // Le vaisseau va lire ses commandes, tourner, avancer et tirer (late_tick de chaque véhicule).
 static void sur_vol(SarCpu *c) {
     const int genre = c->pc == fonction(F_VOL_LANDMASTER) ? LANDMASTER : c->pc == fonction(F_VOL_SOUSMARIN) ? BLUE_MARINE : ARWING;
     uint64_t vm, garde[31];
     const uint64_t moi = instance(c->x[0], &vm);
     memcpy(garde, c->x, sizeof garde);
-    if (moi && (reglage(R_VERROU) || reglage(R_COCKPIT) || reglage(R_VISEUR) || atomic_load(&g_a_rendre))) avant_vol(c, vm, moi, genre);
+    const int cockpit = moi && genre == ARWING && cockpit_voulu();
+    if (moi && (reglage(R_VERROU) || cockpit || atomic_load(&g_a_rendre))) avant_vol(c, vm, moi, genre);
+    const int dedans = cockpit && cockpit_dedans(c, vm, moi);
     memcpy(c->x, garde, sizeof garde);
     api->call_original(c);
+    if (!cockpit) return;
+    memcpy(garde, c->x, sizeof garde);
+    cockpit_place(c, vm, moi, dedans);
+    memcpy(c->x, garde, sizeof garde);
 }
 // La tourelle du Landmaster lit le stick lui-même, pas sa copie ajustée. Il est aussi la mémoire du lissage : rendu après.
 static void sur_tourelle(SarCpu *c) {
