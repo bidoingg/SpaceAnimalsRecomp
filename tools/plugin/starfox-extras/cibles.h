@@ -152,6 +152,10 @@ static int nommee(uint64_t type, const char *nom) {
     const char fin = *(const char *)sar_guest_ptr(s + n);
     return !fin || fin == '.';
 }
+static const char *nom_type(uint64_t type) {
+    const uint64_t s = lire_o(type + 0x13) & 0x60 ? lire64(type + 0x18) : type + 0x14;
+    return s >= 0x10000 && s < 0x800000000000ull ? (const char *)sar_guest_ptr(s) : "?";
+}
 static int espece(uint64_t type) {
     static struct { uint64_t type; uint32_t nom; uint8_t x; } vues[256];   // un seul fil à la fois : g_viseur_libre
     const uint32_t nom = lire_u(type + 0x30);
@@ -172,8 +176,7 @@ static int espece(uint64_t type) {
     vues[k].type = type, vues[k].nom = nom, vues[k].x = (uint8_t)x;
     static int dites;
     if (g_trace && dites < 300) {
-        const uint64_t s = lire_o(type + 0x13) & 0x60 ? lire64(type + 0x18) : type + 0x14;
-        dites++, api->log("check kind %08x %.40s: %d", nom, s >= 0x10000 && s < 0x800000000000ull ? (const char *)sar_guest_ptr(s) : "?", x);
+        dites++, api->log("check kind %08x %.40s: %d", nom, nom_type(type), x);
     }
     return x;
 }
@@ -460,6 +463,9 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         q.vm = avec, q.sortie = ou;
         api->log("check query: %d enemies seen from here, %d in all", total, tous);
     }
+    int ote[6] = {0};   // (essais) écartés : sans intérêt, endormis, cachés, trop loin ou derrière, amis ou décor, sans place
+    uint64_t loin_e = 0;
+    V3 loin_p = {0};
     for (int i = 0; i < n; i++) {
         const uint64_t f = fiches[i];
         if (!bonne(f)) continue;
@@ -469,23 +475,26 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         const uint64_t type = lire64(o);
         const uint32_t nom = lire_u(type + 0x30);
         const int x = espece(type);
-        if (x == X_RIEN || lire_i(o + 0x3c) != 2) continue;   // 2 : en vie ; les autres dorment, arrivent ou meurent
+        if (x == X_RIEN || lire_i(o + 0x3c) != 2) { ote[x != X_RIEN]++; continue; }   // 2 : en vie ; les autres dorment, arrivent ou meurent
         const int boss = x >= X_BOSS, prise = garde->actif && garde->cle.rec == f && garde->cle.gen == gen;
-        if (!boss && !(lire_o(o + 0xf4) & 1)) continue;       // caché
+        if (!boss && !(lire_o(o + 0xf4) & 1)) { ote[2]++; continue; }       // caché
 
         const V3 ici = v3(-lire_f(o + 0x84), -lire_f(o + 0x88), lire_f(o + 0x8c));   // à 30 Hz : assez pour écarter
         const V3 d = moins(ici, axe->o);
         const float dist = norme(d);
-        if (!fini(d) || (!boss && !prise && (dist > axe->portee * 1.2f || (dist > 2500 && ecart_angle(d, axe->d) > 80)))) continue;
+        if (!fini(d) || (!boss && !prise && (dist > axe->portee * 1.2f || (dist > 2500 && ecart_angle(d, axe->d) > 80)))) {
+            if (!ote[3]++) loin_e = ent, loin_p = ici;
+            continue;
+        }
 
         Candidat k = {.cle = {f, gen, -1}, .rayon = 70 * borne(lire_f(o + 0xac), 1, 3), .vie = lire_i(o + (boss ? 0x35c : 0x348))};
         const int genre = x == X_MOTIF ? lire_i(o + 0x364) : -1;
         const float hauteur = lire_f(o + 0xa0);
         const int p_no = x == X_LOUP ? lire_i(o + 0x344) : 10;
-        if (x == X_MOTIF && (lire_o(o + 0x496) & 1 || !motif_visable(genre, hauteur, &k.malus))) continue;
-        if (p_no < 4 || p_no == 8 || p_no == 9 || (x == X_KATINA && lire_i(o + 0x368) == 1)) continue;   // des amis
+        if (x == X_MOTIF && (lire_o(o + 0x496) & 1 || !motif_visable(genre, hauteur, &k.malus))) { ote[4]++; continue; }
+        if (p_no < 4 || p_no == 8 || p_no == 9 || (x == X_KATINA && lire_i(o + 0x368) == 1)) { ote[4]++; continue; }   // des amis
         if (nom == 0xc88328b9 && lire_o(o + 0x51d) & 1) continue;                                      // Star Wolf, hors scène
-        if (x == X_PETIT && fabsf(hauteur) < 0.001f) continue;                                         // un décor
+        if (x == X_PETIT && fabsf(hauteur) < 0.001f) { ote[4]++; continue; }                                         // un décor
         if (x == X_MARQUE) k.malus = 0.2f;
         if (x == X_ROCHE) k.malus = 0.6f;
         if (x == X_ROCHE || x == X_MARQUE || x == X_PETIT || x == X_MOTIF) k.vie = 0;   // rien à montrer pour si peu
@@ -509,8 +518,10 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         if (np >= 0) noter_parties(c, vm, &r, f, gen, o, p, np, boss, par_parties);
         if (np == 0 || r.n > avant) continue;   // détruit, ou relevé partie par partie
         if (g_trace && x >= X_WAGON && x != X_BOSS && x != X_MECHBETH) {
-            static uint32_t dit;
-            if (dit != nom) dit = nom, api->log("check parts of %08x: %s", nom, np < 0 ? "its list can't be read" : "no box found");
+            static uint32_t dits[16];
+            int k2 = 0;
+            while (k2 < 16 && dits[k2] && dits[k2] != nom) k2++;
+            if (k2 < 16 && !dits[k2]) dits[k2] = nom, api->log("check parts of %08x: %s", nom, np < 0 ? "its list can't be read" : "no box found");
         }
 
         if (x == X_PORTE) {   // ses deux verrous : trois tirs l'ouvrent
@@ -536,7 +547,7 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         }
         const int s = a_un_point(nom, genre) - 1;
         float t;
-        if (s >= 0 ? !placer(c, vm, ent, kPoints[s].ou, &k.p, &t) : !position(c, vm, ent, &k.p)) continue;
+        if (s >= 0 ? !placer(c, vm, ent, kPoints[s].ou, &k.p, &t) : !position(c, vm, ent, &k.p)) { ote[5]++; continue; }
         if (s >= 0) k.rayon = kPoints[s].rayon;
         else k.p.z += hauteur;   // comme get_target_position
         noter(&r, k);
@@ -545,6 +556,16 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         static int dit = -1;
         if (r.n != dit) api->log("targets: %d enemies in the game, %d to choose from", total, r.n);
         dit = r.n;
+        static uint64_t trie;
+        const uint64_t t = maintenant_ms();
+        if (t - trie >= 2000) {
+            V3 q3 = {0};
+            const int su = loin_e && position(c, vm, loin_e, &q3);
+            api->log("check sorting: %d enemies: %d of no interest, %d asleep, %d hidden, %d too far or behind, %d friends or scenery, %d without a place, %d to choose from; "
+                     "one too far: fields (%.0f, %.0f, %.0f), engine %d (%.0f, %.0f, %.0f), from (%.0f, %.0f, %.0f)", total, ote[0], ote[1], ote[2], ote[3], ote[4], ote[5], r.n,
+                     loin_p.x, loin_p.y, loin_p.z, su, q3.x, q3.y, q3.z, axe->o.x, axe->o.y, axe->o.z);
+            trie = t;
+        }
     }
     return r.n;
 }

@@ -118,6 +118,7 @@ static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 
     const int mode = reglage(R_VERROU), tenu = atomic_load(&g_verrou_tenu), geste = atomic_exchange(&g_geste, 0);
     const int voulu = g_vise_sure && mode && !a_la_souris() && !a_plusieurs(ns / 1000000u) && (mode == 1 ? tenu : mode == 2 ? atomic_load(&g_verrou_mis) : 1);
     const int seul = mode == 3 && !tenu;
+    const Verrou etait = v;
     int fait = V_RIEN;
     if (!voulu && !v.actif) {
         v.depuis = 0;
@@ -129,9 +130,15 @@ static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 
         Axe a = {.d = unitaire(moins(loin, pres)), .portee = portee * borne((float)reglage(R_PORTEE), 50, 150) / 100.0f, .laser = portee_laser(&w),
                  .rails = !w.libre, .fige = w.fige};
         a.o = frais(ns, w.ns) ? w.pos : moins(pres, fois(a.d, 1200));
+        static uint64_t axe_dit;
+        if (g_trace && ns - axe_dit > 2000000000u) {
+            const V3 x = moins(pres, a.o);
+            api->log("check axis: the near frame is %.0f ahead of the ship, the far one %.0f, their line passes %.0f from it%s", scalaire(x, a.d),
+                     scalaire(moins(loin, a.o), a.d), norme(moins(x, fois(a.d, scalaire(x, a.d)))), frais(ns, w.ns) ? "" : " (no news of the ship)");
+            axe_dit = ns;
+        }
         const int n = voulu ? recenser(c, vm, &a, &v, reglage(R_PARTIES), cibles) : 0;
         a.morte = v.actif && !en_vie(v.cle);
-        const Verrou etait = v;
         fait = verrou_avancer(&v, &a, cibles, n, voulu, seul, seul ? 0 : geste);
         if (g_trace && v.actif && etait.actif && meme_cle(v.cle, etait.cle) && (v.vie != etait.vie || v.ferme != etait.ferme))
             api->log("check target life: part %d, %d -> %d%s", v.cle.partie, etait.vie, v.vie, v.ferme ? ", closed" : v.bombe ? ", bombs only" : "");
@@ -148,9 +155,15 @@ static void viser(SarCpu *c, uint64_t vm, int pilote, int nouveau, int bons, V3 
         if (hud) hud->show(400);
     }
     if (g_trace && fait != V_RIEN) {
-        static const char *const faits[] = {"", "locked", "changed", "released"};
-        api->log("target %s: %llx part %d, %.0f away, %.1f degrees off, life %d%s%s", faits[fait], (unsigned long long)v.cle.rec, v.cle.partie,
-                 v.dist, v.angle, v.vie, v.ferme ? ", closed" : "", seul ? ", by itself" : "");
+        const char *const cause = !voulu ? "the button" : etait.actif && geste ? "a flick" : etait.actif && !en_vie(etait.cle) ? "the last one is gone"
+                                  : etait.perdu ? "the last one is no longer listed" : etait.actif ? "the last one is out of the way" : "none before";
+        const uint64_t o = fait == V_LACHE ? 0 : objet_de(v.cle.rec, v.cle.gen);
+        if (!o) api->log("target released: %llx part %d after %d steps, %.0f away, %.1f degrees off (%s)", (unsigned long long)etait.cle.rec, etait.cle.partie,
+                         etait.age, etait.dist, etait.angle, cause);
+        else api->log("target %s: %llx part %d, %.0f away, %.1f degrees off, life %d%s%s (%s): %.40s, kind %d, height %.0f, life field %d, at (%.0f, %.0f, %.0f), on screen %d (%.3f, %.3f) %.3f",
+                      fait == V_PRIS ? "locked" : "changed", (unsigned long long)v.cle.rec, v.cle.partie, v.dist, v.angle, v.vie, v.ferme ? ", closed" : "",
+                      seul ? ", by itself" : "", cause, nom_type(lire64(o)), lire_i(o + 0x364), lire_f(o + 0xa0), lire_i(o + 0x348), v.p.x, v.p.y, v.p.z,
+                      s.cible.b.dedans, s.cible.b.x, s.cible.b.y, s.cible.b.r);
     }
     seul_avant = seul && v.actif;
     atomic_store(&g_verrouille, v.actif && !seul);
@@ -217,15 +230,32 @@ static int lire_stick(SarCpu *c, uint64_t vm, const Valeur *entree, float xy[2])
     return v.o[16] == 5 && isfinite(xy[0]) && isfinite(xy[1]);
 }
 
+// (essais) Pourquoi ce vaisseau est laissé tranquille : toutes les 2 s au plus, avec le nombre de fois
+static void laisse(int genre, int raison) {   // une ligne toutes les 2 s au plus pour chaque raison : les équipiers n'en cachent aucune
+    static const char *const dits[] = {"its state can't be reached", "not the ship of the reticle", "no reticle has flown yet", "no player_input", "no position"};
+    static uint64_t dernier[5];
+    static unsigned n[5];
+    if (!g_trace) return;
+    const uint64_t t = maintenant_ms();
+    if (n[raison]++, t - dernier[raison] < 2000) return;
+    api->log("check ship %d: left alone, %s (%u times)", genre, dits[raison], n[raison]);
+    dernier[raison] = t, n[raison] = 0;
+}
 static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static Suivi suivi;
     static Ecart ecart;
     uint64_t fiche = 0;
     const uint64_t etat = objet_lie(c, vm, moi, 0xa0, &fiche);
-    if (!etat || fiche != atomic_load(&g_etat_joueur)) return;   // pas le vaisseau du joueur
+    if (!etat || fiche != atomic_load(&g_etat_joueur)) {   // pas le vaisseau du joueur
+        laisse(genre, !etat ? 0 : atomic_load(&g_etat_joueur) ? 1 : 2);
+        return;
+    }
     Valeur commandes, v;
     const uint64_t entree = lien(c, vm, moi, 0xd0, &commandes) ? objet_du(&commandes) : 0;
-    if (!entree) return;
+    if (!entree) {
+        laisse(genre, 3);
+        return;
+    }
     static uint64_t lequel;
     static int32_t lequel_gen;
     if (lequel != fiche || lequel_gen != lire_i(fiche + 0x40))   // un autre vaisseau n'hérite de rien
@@ -234,7 +264,10 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     const uint64_t ns = maintenant_ns();
     Vaisseau w = {.ns = ns, .genre = genre, .libre = arwing && lire_i(etat + 0x1cc) == 1, .pos = lire_v(moi + 0x1cc)};
     w.fige = arwing && ((lire_o(etat + 0x209) | lire_o(etat + 0x20a)) & 1);   // demi-tour, looping
-    if (!fini(w.pos)) return;
+    if (!fini(w.pos)) {
+        laisse(genre, 4);
+        return;
+    }
     PUBLIER(g_vaisseau, w);
     atomic_store(&g_entite, entite_de(lire64(moi + 8)));
 
@@ -281,17 +314,25 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     if (g_trace) {
         static uint64_t dernier;
         static int etapes, ecarts;
-        static const char *refus_avant;
+        static const char *refus_avant = "";
         const float brut[2] = {lire_f(entree + 0x118), lire_f(entree + 0x11c)};
         etapes++, ecarts += !refus && memcmp(brut, stick, sizeof brut);
         if (refus != refus_avant) api->log("check following: %s", refus ? refus : "allowed");
         refus_avant = refus;
         if (ns - dernier > 500000000u) {
+            // ce que le vaisseau va lire, l'axe du réticule, l'écart de la cible, la cible du jeu (target_lock) et la vitesse du moteur
+            float lu[2] = {0};
+            propriete(c, vm, &commandes, P_STICK_AJUSTE, &v);
+            if (v.o[16] == 5) memcpy(lu, v.o, sizeof lu);
+            const V3 la = moins(s.v.p, w.pos);
+            const uint64_t app = atomic_load(&g_app);
             api->log("ship %d at (%.0f, %.0f, %.0f), %s, turned (%.1f, %.1f) from the path (%.1f, %.1f), stick (%.0f, %.0f) -> (%.0f, %.0f) %s, charge %.2f, "
-                     "%d steps, %d stick copies, view %d, speed %.2f",
+                     "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx",
                      genre, w.pos.x, w.pos.y, w.pos.z, w.libre ? "open area" : "rails", e.tangage, e.lacet, e.rail_tangage, e.rail_lacet, e.jx, e.jy,
                      xy[0], xy[1], suit ? "following" : voulu ? "wanted" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
-                     atomic_load(&g_facteur) / 1000.0);
+                     atomic_load(&g_facteur) / 1000.0, app ? lire_f(app + 0x148c) : 0, lu[0], lu[1], norme(s.axe) > 0.5f ? tangage_de(s.axe) : 0,
+                     norme(s.axe) > 0.5f ? lacet_de(s.axe) : 0, vise ? s.v.dist : 0, vise ? s.v.angle : -1, vise ? tangage_de(la) : 0, vise ? lacet_de(la) : 0,
+                     (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0));
             dernier = ns, etapes = ecarts = 0;
         }
     }
@@ -459,6 +500,11 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
     appuis_avant = appuis;
     const float gain = 0.02f * (float)atomic_exchange(&g_touches, 0) + 0.10f * (float)atomic_exchange(&g_abattus, 0);
     const uint64_t app = atomic_load(&g_app);
+    static uint64_t app_dit = 1;
+    if (g_trace && (app_dit != app || (appui && !app)))
+        api->log("check slow motion: engine %llx, its variables %s, speed there %.2f", (unsigned long long)app, app && bonne(lire64(app + 0xa20)) ? "found" : "not found",
+                 app ? lire_f(app + 0x148c) : 0);
+    app_dit = app;
     if (!app || (!mode && ecrit == 1 && r.f == 1)) {
         r = (Ralenti){.f = r.f, .reserve = 1};
         return;
@@ -483,7 +529,7 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
     atomic_store(&g_facteur, (int)(ecrit * 1000 + 0.5f));
     const Montre m = {.f = r.f, .reserve = r.reserve, .actif = r.actif, .sans_fin = k.duree <= 0, .refuse = refuse, .change = change};
     PUBLIER(g_montre, m);
-    if (hud && (r.actif || r.f < 1 || ns - change < 1500000000u)) hud->show(200);
+    if (hud && (r.actif || r.f < 1 || r.reserve < 0.999f || ns - change < 1500000000u)) hud->show(200);
     if (g_trace && (fait || (permis && demande == D_ENTRER)))
         api->log("slow motion %s: %.2f, reserve %.2f", fait > 0 ? "starts" : fait < 0 ? "ends" : "refused or on", r.f, r.reserve);
 }
@@ -532,14 +578,14 @@ static void dessiner_cible(const SarHudCanvas *c, Toile *t, const Vise *s, float
     }
     const Endroit e = suite_lire(&s->cible, ns);
     if (e.qui != qui) qui = e.qui, depuis = ns;
-    const float ms = (float)(ns - depuis) * 1e-6f, k = borne(ms / 150, 0, 1), alpha = s->seul ? 0.55f : 1;
+    const float ms = (float)(ns - depuis) * 1e-6f, k = borne(ms / 150, 0, 1), alpha = s->seul ? 0.75f : 1;
     // orange : un tir l'atteindrait ; jaune : trop loin, trop de côté, ou seulement une bombe ; gris : rien ne la blesse là
     const uint32_t ton = s->v.ferme ? 0xC8BEB4u : s->atteint ? 0x2A6CFFu : 0x3CE6FFu;
     const uint32_t col = couleur(melange(0xFFFFFFu, ton, s->seul ? 1 : borne(ms / 220, 0.2f, 1)), alpha * (s->v.ferme ? 0.6f : 1)), ombre = couleur(0, alpha * 0.40f);
     if (e.dedans) {
         const float x = e.x * c->width, y = e.y * c->height;
-        const float r = borne(e.r * c->height, 17 * u, 170 * u) * (s->seul ? 1 : 1 + 0.9f * (1 - k) * (1 - k));
-        equerres(t, x, y, r, borne(r * 0.42f, 7 * u, 30 * u), (s->seul ? 2.0f : 3.2f) * u, col, ombre);
+        const float r = borne(e.r * c->height, 30 * u, 170 * u) * (s->seul ? 1 : 1 + 0.9f * (1 - k) * (1 - k));
+        equerres(t, x, y, r, borne(r * 0.42f, 7 * u, 30 * u), (s->seul ? 2.6f : 4.0f) * u, col, ombre);
         if (s->v.cle.partie >= 0) {   // le point visé d'une partie
             const float d = 5 * u, losange[8] = {x, y - d, x + d, y, x, y + d, x - d, y};
             t->convexe(t, losange, 4, col);
@@ -572,7 +618,7 @@ static void dessiner_ralenti(const SarHudCanvas *c, Toile *t, const Montre *m, f
         }
     }
     const float passe = m->change ? (float)(ns - m->change) * 1e-9f : 1e9f;
-    const float alpha = m->actif ? 1 : borne((1.5f - passe) / 0.5f, 0, 1);
+    const float alpha = m->actif ? 1 : fmaxf(borne((1.5f - passe) / 0.5f, 0, 1), m->reserve < 0.999f ? 0.5f : 0);   // elle reste tant qu'elle se remplit
     if (alpha <= 0 || (m->sans_fin && !m->actif)) return;
     // la réserve : un arc à gauche du réticule, qui se vide vers le bas
     enum { N = 18 };

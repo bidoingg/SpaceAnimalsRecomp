@@ -366,7 +366,7 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
 
 // ------------------------------------------------------------------------------------------------------------ le ralenti
 
-#define RESERVE_MIN 0.15f   // de quoi commencer
+#define RESERVE_MIN 0.25f   // de quoi commencer : une seconde ; en dessous, la réserve est rouge
 typedef struct {
     float vitesse;    // celle du jeu au ralenti
     float duree;      // ce que dure une réserve pleine, en secondes réelles ; 0 : sans fin

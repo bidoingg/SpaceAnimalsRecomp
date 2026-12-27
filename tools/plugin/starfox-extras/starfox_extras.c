@@ -544,6 +544,16 @@ static void sur_reticule(SarCpu *c) {
         }
         viser(c, vm, pilote, nouveau, bons, pres, loin, vu ? ecran : NULL, ns);
         if (g_trace) {
+            static uint64_t somme, pire, cout_dit;
+            static int pas_comptes;
+            const uint64_t d = maintenant_ns() - ns;
+            somme += d, pas_comptes++, pire = d > pire ? d : pire;
+            if (ns - cout_dit > 5000000000u) {
+                api->log("check cost: %.3f ms a step, %.3f at most (%d steps)", (double)somme / pas_comptes * 1e-6, (double)pire * 1e-6, pas_comptes);
+                cout_dit = ns, somme = pire = 0, pas_comptes = 0;
+            }
+        }
+        if (g_trace) {
             static uint64_t dernier;
             static int avant = -1;
             const int etat = (*(const uint8_t *)sar_guest_ptr(moi + 0x4c) & 1) | camera << 1 | (mouvement & 255) << 2 | pilote << 10;
@@ -857,6 +867,11 @@ static void filtre(SarPad *p, void *user) {
     else if (vol && (neufs & bv)) atomic_fetch_xor(&g_verrou_mis, 1);
     if (vol && (neufs & br)) atomic_fetch_add(&g_ralenti_appuis, 1);
     atomic_store(&g_verrou_tenu, pris_v), atomic_store(&g_ralenti_tenu, pris_r);
+    static int dit_b = -1;
+    if (g_trace && dit_b != (pris_v | pris_r << 1 | vol << 2 | etat << 3)) {
+        dit_b = pris_v | pris_r << 1 | vol << 2 | etat << 3;
+        api->log("buttons: lock %d, slow motion %d, flying %d, rapid fire %d", pris_v, pris_r, vol, etat);
+    }
 
     // Le stick droit : une direction part une fois, et reste jusqu'à son retour au milieu.
     static int sens;             // celle qui est partie : 0 aucune, 1 haut, 2 bas, 3 gauche, 4 droite, 5 autre cible
@@ -998,14 +1013,15 @@ static void options_combat(const SarUiBuilder *b) {
     static const char *const boutons[] = {"ZL (LT or L2)", "L (LB or L1)", "Left stick click", "Right stick click", "D-pad left"};
     const int jeu = ui->host == SAR_UI_HOST_GAME;   // l'écran de démarrage ne sait pas encore ce que le jeu permet
     if (jeu && !g_vise_sure) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
-    choix(b, R_VERROU, "Target lock", "Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. While locked, flick "
-          "the right stick left or right for the next target. Automatic: shots lean toward what you aim at, and holding the button locks and follows.", modes);
+    choix(b, R_VERROU, "Target lock", "Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Orange mark: your lasers reach it. "
+          "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
+          "and holding the button locks and follows.", modes);
     const int sans = !reglage(R_VERROU);
     b->disabled(b, sans);
-    choix(b, R_BOUTON_VERROU, "Lock button", "It no longer does what it did before: with ZL, tilt left with L.", boutons);
+    choix(b, R_BOUTON_VERROU, "Lock button", "It no longer does what it did before: with ZL (L2), tilt and roll left with L (L1).", boutons);
     if (visee >= 0 && visee == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
-    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Your stick always wins. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
-    curseur(b, R_FLECHIR, "Shot bending", "How far off a shot may leave and still go to the target. 0: shots go straight ahead.", 0, 20, 1, "%.0f degrees");
+    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Push the left stick well past halfway to steer away. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
+    curseur(b, R_FLECHIR, "Shot bending", "Your lasers turn toward the target when you aim within this angle of it. 0: they go straight ahead.", 0, 20, 1, "%.0f degrees");
     curseur(b, R_PORTEE, "Lock range", "From how far away a target can be locked. Lasers reach about half of the normal range.", 50, 150, 10, "%.0f %%");
     bascule(b, R_PARTIES, "Enemy parts", "On bosses, locks on to one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss.");
     b->disabled(b, 0);
@@ -1016,7 +1032,7 @@ static void options_combat(const SarUiBuilder *b) {
     static const char *const durees[] = {"2 seconds", "3 seconds", "4 seconds", "6 seconds", "8 seconds", "12 seconds", "No limit"};
     static const char *const recharges[] = {"Slow", "Normal", "Fast"};
     if (jeu && !g_ralenti_sur) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
-    choix(b, R_RALENTI, "Slow motion", "Slows everything but the sound, to pick your shots. It does nothing in an online match.", modes_r);
+    choix(b, R_RALENTI, "Slow motion", "Slows the game for a few seconds, to pick your shots. The sound, explosions and sparks keep their normal speed. It does nothing in an online match.", modes_r);
     b->disabled(b, !reglage(R_RALENTI));
     choix(b, R_BOUTON_RALENTI, "Slow motion button", NULL, boutons_r);
     if (ralenti >= 0 && ralenti == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
@@ -1149,6 +1165,10 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s, button icons %d, targeting %d, "
            "slow motion %d (effects %d)", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
            g_ralenti_sur, effets);
+    if (g_trace)
+        a->log("settings: lock %d with button %d, follow %d, bending %d, range %d, parts %d; slow motion %d with button %d, speed %d, length %d, refill %d; rapid fire %d; "
+               "picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
+               reglage(R_BOUTON_RALENTI), reglage(R_VITESSE), reglage(R_DUREE), reglage(R_RECHARGE), reglage(R_TIR), (int)(g_retard_image / 1000000));
     return 0;
 }
 

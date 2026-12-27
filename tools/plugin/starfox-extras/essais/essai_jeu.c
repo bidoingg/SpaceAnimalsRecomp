@@ -196,6 +196,7 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         else if (cle == 0x60a735) rendre_valeur(c, 3, &EC(o + 0xdf, uint8_t), 1);
         else if (cle == 0x20340d) rendre_valeur(c, 1, &EC(o + 0x6c, int32_t), 4);
         else if (cle == 0xa0e036) rendre_valeur(c, 5, &EC(o + 0x118, float), 8);
+        else if (cle == 0xa0e837) rendre_valeur(c, 5, &EC(o + 0x120, float), 8);
         else VOIR(0, "propriété inconnue %llx", (unsigned long long)cle);
     } else if (f == kFonctions[F_COMPOSANT].adresse) rend = vivant(a0);
     else if (f == kFonctions[F_REQUETE].adresse) {

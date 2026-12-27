@@ -14,10 +14,10 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
 | Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
-| Target lock | Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button locks and follows). While locked, a flick of the right stick left or right picks the next target | off |
-| Follow strength, shot bending, lock range | How firmly the ship turns with the target (your stick always wins), how far off a shot may leave and still go to it, and from how far a target can be locked | 60 %, 10 degrees, 100 % |
+| Target lock | Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Orange mark: your lasers reach it; yellow: not yet (too far, or too far aside). Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button locks and follows). While locked, a flick of the right stick left or right picks the next target | off |
+| Follow strength, shot bending, lock range | How firmly the ship turns with the target (push the left stick well past halfway to steer away), how close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 60 %, 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
-| Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too | off; 45 %, 4 seconds |
+| Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
 | Button icons | The buttons named in the game's texts look like those of the controller you hold: PlayStation, Xbox or Nintendo Switch, with your remapping. Or always one of the three, or the game's own icons whatever your mapping | match my controller |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
@@ -25,7 +25,7 @@ effect at once, except where noted. The start screen has no preview of the marke
 
 The control options work only while you fly: menus and cutscenes get the controller as it is (a rapid fire button still
 held when a menu opens does nothing until you let go). The buttons of the target lock and of slow motion no longer do what
-they did before: with ZL, tilt left with L. While the lock button is held, the right stick makes no U-turn or somersault, even
+they did before: with ZL (L2), tilt and roll left with L (L1). While the lock button is held, the right stick makes no U-turn or somersault, even
 with nothing left to lock on to; their own buttons still do. With the runtime's mouse controls on, the game takes other
 controls from the first movement of the mouse until its window loses focus: rapid fire, the target lock and the right stick's
 moves do nothing meanwhile. The target lock and slow motion turn themselves off while someone on another machine flies too;
