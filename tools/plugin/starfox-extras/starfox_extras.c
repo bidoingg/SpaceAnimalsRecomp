@@ -45,6 +45,7 @@ enum {
     R_CHRONO, R_BANDES, R_DEV,                                         // jeu
     R_VERROU, R_BOUTON_VERROU, R_SUIVI, R_FLECHIR, R_PORTEE, R_PARTIES,  // visée
     R_RALENTI, R_BOUTON_RALENTI, R_VITESSE, R_DUREE, R_RECHARGE,       // ralenti
+    R_COCKPIT, R_VISEUR, R_SUIVI_COCKPIT, R_INTERIEUR,                 // vue intérieure
     R_NB
 };
 static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
@@ -63,6 +64,8 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_RALENTI] = {"slow_motion", 0, 2},       [R_BOUTON_RALENTI] = {"slow_motion_button", 0, 4},
     [R_VITESSE] = {"slow_motion_speed", 45, 80}, [R_DUREE] = {"slow_motion_length", 2, 6},
     [R_RECHARGE] = {"slow_motion_refill", 1, 2},
+    [R_COCKPIT] = {"cockpit_screens", 0, 1},   [R_VISEUR] = {"cockpit_targeting", 0, 1},
+    [R_SUIVI_COCKPIT] = {"cockpit_follow", 0, 1}, [R_INTERIEUR] = {"cockpit_interior", 0, 1},
 };
 static atomic_int g_reglage[R_NB];
 
@@ -491,6 +494,8 @@ static void sur_souris(SarCpu *c) {
 
 #include "cibles.h"
 #include "combat.h"
+#include "tableau.h"
+#include "cockpit.h"
 
 // Par-dessus l'image du jeu, pour chaque image présentée : le ralenti, la cible, et le marqueur sur le réticule.
 static void dessiner(const SarHudCanvas *c, void *user) {
@@ -506,6 +511,7 @@ static void dessiner(const SarHudCanvas *c, void *user) {
     const Endroit r = suite_lire(&s.reticule, ns);
     const int vu = vol && r.dedans;
     const float x = (vu ? r.x : 0.5f) * c->width, y = (vu ? r.y : 0.5f) * c->height;
+    if (vol) cockpit_dessiner(c, &m, ns);
     if (vol) dessiner_ralenti(c, &toile, &m, x, y, ns);
     if (vol) dessiner_cible(c, &toile, &s, x, y, ns);
     if (!vu) return;   // place inconnue : son et secousse seuls
@@ -548,6 +554,7 @@ static void sur_reticule(SarCpu *c) {
             atomic_store(&g_pilote_ms, t ? t : 1);
         }
         viser(c, vm, moi, pilote, nouveau, bons, pres, loin, vu ? ecran : NULL, ns);
+        if (pilote && bonne(fiche)) cockpit_etape(c, vm, fiche, ns);
         if (g_trace) {
             static uint64_t somme, pire, cout_dit;
             static int pas_comptes;
@@ -1027,7 +1034,7 @@ static void options_combat(const SarUiBuilder *b) {
     b->disabled(b, sans);
     choix(b, R_BOUTON_VERROU, "Lock button", "It no longer does what it did before: with ZL (L2), tilt and roll left with L (L1).", boutons);
     if (visee >= 0 && visee == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
-    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Push the left stick well past halfway to steer away. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
+    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Push the left stick well past halfway to steer away. 0: it never turns by itself. In the cockpit view, see Cockpit below.", 0, 100, 5, "%.0f %%");
     curseur(b, R_FLECHIR, "Shot bending", "Your lasers turn toward the target when you aim within this angle of it. 0: they go straight ahead.", 0, 20, 1, "%.0f degrees");
     curseur(b, R_PORTEE, "Lock range", "From how far away a target can be locked. Lasers reach about half of the normal range.", 50, 150, 10, "%.0f %%");
     bascule(b, R_PARTIES, "Enemy parts", "On bosses, locks on to one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss.");
@@ -1047,6 +1054,15 @@ static void options_combat(const SarUiBuilder *b) {
     curseur(b, R_VITESSE, "Game speed", "The speed of the game in slow motion. The lower, the later the ship answers.", 20, 80, 5, "%.0f %%");
     choix(b, R_DUREE, "Length", "How long a full meter lasts.", durees);
     choix(b, R_RECHARGE, "Refill", "How fast the meter fills up again. Hits and kills fill it too.", recharges);
+    b->disabled(b, 0);
+}
+static void options_cockpit(const SarUiBuilder *b) {
+    b->section(b, "Cockpit");
+    b->text(b, SAR_UI_TONE_DIM, "The game has a view from the pilot's seat: press minus (View or Create) while flying the Arwing. These bring it to life.");
+    bascule(b, R_COCKPIT, "Live screens", "The three screens of the dashboard show real values. Left: shield, wings, laser, boost, bombs. Middle: target or slow motion. Right: radar and your wingmen's shields.");
+    bascule(b, R_VISEUR, "Targeting array", "A pane of glass beside the reticle shows the locked target as it turns, its distance, its health and the part you aim at. It needs Target lock.");
+    b->disabled(b, !reglage(R_VERROU));
+    bascule(b, R_SUIVI_COCKPIT, "Follow targets from inside", "The ship turns with the locked target in this view too, more gently than from outside: the game halves the stick there.");
     b->disabled(b, 0);
 }
 
@@ -1087,6 +1103,7 @@ static void options(const SarUiBuilder *b, void *user) {
     choix(b, R_COURBE, "Left stick curve", "Precise: finer aim near the center. Linear: even all the way. Lively: turns harder with less movement. All reach full speed at the edge.", courbes);
 
     options_combat(b);
+    options_cockpit(b);
 
     b->section(b, "Buttons on screen");
     static const char *const icones[] = {"Match my controller", "Nintendo Switch", "PlayStation", "Xbox", "As in the game"};

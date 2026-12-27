@@ -385,7 +385,7 @@ static void sur_vol(SarCpu *c) {
     uint64_t vm, garde[31];
     const uint64_t moi = instance(c->x[0], &vm);
     memcpy(garde, c->x, sizeof garde);
-    if (moi && (reglage(R_VERROU) || atomic_load(&g_a_rendre))) avant_vol(c, vm, moi, genre);
+    if (moi && (reglage(R_VERROU) || reglage(R_COCKPIT) || reglage(R_VISEUR) || atomic_load(&g_a_rendre))) avant_vol(c, vm, moi, genre);
     memcpy(c->x, garde, sizeof garde);
     api->call_original(c);
 }
