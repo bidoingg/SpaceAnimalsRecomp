@@ -13,9 +13,12 @@
 enum {
     I_CROIX, I_ROND, I_CARRE, I_TRIANGLE, I_L1, I_R1, I_L2, I_R2, I_OPTIONS, I_CREATE, I_SHARE, I_PAVE,   // PlayStation
     I_LB, I_RB, I_LT, I_RT, I_VIEW,                                                                 // Xbox (Menu : I_OPTIONS)
+    I_AUTRE,   // un bouton sans icône (palette, Guide, micro), ou aucun
     I_NB
 };
-// L'image prise (button_prompt_switch_<image>.png), sa taille, et l'entrée de game_control.glyphs qui la porte
+// L'image prise (button_prompt_switch_<image>.png), sa taille, et l'entrée de game_control.glyphs qui la porte. Le jeu
+// agrandit certaines entrées (« extra_scale_factor » : 0,21) : ses propres L, R, ZL et ZR, et ici sl, sr, n64-z,
+// n64-stick et n64-stick_down.
 static const struct { const char *image, *entree; int l, h; } kIcones[I_NB] = {
     [I_CROIX] = {"n64-c_down", "n64_k_key_pad_left_stick_button", 144, 144},
     [I_ROND] = {"n64-c_right", "n64_k_key_pad_right_stick_button", 144, 144},
@@ -34,6 +37,7 @@ static const struct { const char *image, *entree; int l, h; } kIcones[I_NB] = {
     [I_RB] = {"dpad2_right", "single_joycon_k_key_pad_x", 152, 152},
     [I_LT] = {"dpad2_up", "single_joycon_k_key_pad_y", 152, 152},
     [I_RT] = {"dpad2_down", "single_joycon_k_key_pad_a", 152, 152},
+    [I_AUTRE] = {"n64-stick", "n64_k_key_pad_left_stick", 144, 144},
 };
 
 // ----------------------------------------------------------------------------- les formes : distance au bord, négative dedans
@@ -88,9 +92,11 @@ static float lettre(char c, float x, float y) {
 #undef ARC
     return fmaxf(d, fmaxf(-y, y - 64));   // les traits penchés dépassent : coupés en haut et en bas
 }
-static float mot(const char *deux, float x, float y, float cx, float cy) {
-    const float l0 = largeur(deux[0]), l1 = largeur(deux[1]), ecart = 9, x0 = cx - (l0 + ecart + l1) / 2;
-    return fminf(lettre(deux[0], x - x0, y - cy + 32), lettre(deux[1], x - x0 - l0 - ecart, y - cy + 32));
+// Deux lettres, centrées en (cx, cy), agrandies k fois
+static float mot(const char *deux, float x, float y, float cx, float cy, float k) {
+    const float l0 = largeur(deux[0]), l1 = largeur(deux[1]), ecart = 9;
+    x = (x - cx) / k + (l0 + ecart + l1) / 2, y = (y - cy) / k + 32;
+    return k * fminf(lettre(deux[0], x, y), lettre(deux[1], x - l0 - ecart, y));
 }
 
 // Ce que l'icône couvre du point (x, y), de 0 à 1
@@ -106,14 +112,15 @@ static float icone_en(int i, float x, float y) {
         SIGNE(dist_segment(x, y, 72, 35, 105, 92) - 5.5f), SIGNE(dist_segment(x, y, 105, 92, 39, 92) - 5.5f);
         SIGNE(dist_segment(x, y, 39, 92, 72, 35) - 5.5f);
         break;
-    case I_L1: fond = cadre(x, y, 3, 3, 173, 141, 58, 12, 24), signe = mot("L1", x, y, 88, 75); break;
-    case I_R1: fond = cadre(x, y, 3, 3, 173, 141, 12, 58, 24), signe = mot("R1", x, y, 88, 75); break;
-    case I_L2: fond = cadre(x, y, 2, 3, 142, 141, 50, 50, 24), signe = mot("L2", x, y, 72, 77); break;
-    case I_R2: fond = cadre(x, y, 2, 3, 142, 141, 50, 50, 24), signe = mot("R2", x, y, 72, 77); break;
-    case I_LB: fond = cadre(x, y, 1, 9, 151, 143, 58, 12, 24), signe = mot("LB", x, y, 77, 79); break;
-    case I_RB: fond = cadre(x, y, 1, 9, 151, 143, 12, 58, 24), signe = mot("RB", x, y, 75, 79); break;
-    case I_LT: fond = cadre(x, y, 1, 9, 151, 143, 50, 50, 24), signe = mot("LT", x, y, 76, 81); break;
-    case I_RT: fond = cadre(x, y, 1, 9, 151, 143, 50, 50, 24), signe = mot("RT", x, y, 76, 81); break;
+    case I_L1: fond = cadre(x, y, 3, 3, 173, 141, 58, 12, 24), signe = mot("L1", x, y, 88, 75, 1); break;
+    case I_R1: fond = cadre(x, y, 3, 3, 173, 141, 12, 58, 24), signe = mot("R1", x, y, 88, 75, 1); break;
+    case I_L2: fond = cadre(x, y, 2, 3, 142, 141, 50, 50, 24), signe = mot("L2", x, y, 72, 77, 1); break;
+    case I_R2: fond = cadre(x, y, 2, 3, 142, 141, 50, 50, 24), signe = mot("R2", x, y, 72, 77, 1); break;
+    // ces quatre-là ne sont pas agrandies par le jeu : elles prennent toute l'image
+    case I_LB: fond = cadre(x, y, 1, 5, 151, 147, 60, 13, 26), signe = mot("LB", x, y, 78, 78, 1.18f); break;
+    case I_RB: fond = cadre(x, y, 1, 5, 151, 147, 13, 60, 26), signe = mot("RB", x, y, 74, 78, 1.18f); break;
+    case I_LT: fond = cadre(x, y, 1, 5, 151, 147, 53, 53, 26), signe = mot("LT", x, y, 76, 80, 1.18f); break;
+    case I_RT: fond = cadre(x, y, 1, 5, 151, 147, 53, 53, 26), signe = mot("RT", x, y, 76, 80, 1.18f); break;
     case I_OPTIONS:
         for (int k = -1; k <= 1; k++) SIGNE(barre(x, y, 42, 72 + 21 * (float)k, 102, 72 + 21 * (float)k, 11));
         break;
@@ -134,6 +141,10 @@ static float icone_en(int i, float x, float y) {
     case I_VIEW:   // deux fenêtres l'une sur l'autre
         SIGNE(fabsf(cadre(x, y, 62, 62, 104, 100, 0, 0, 0)) - 5);
         SIGNE(fmaxf(fabsf(cadre(x, y, 40, 44, 82, 82, 0, 0, 0)) - 5, 11 - cadre(x, y, 62, 62, 104, 100, 0, 0, 0)));
+        break;
+    case I_AUTRE:   // trois points, sur un disque plus petit : le jeu l'agrandit
+        fond += 12;
+        for (int k = -1; k <= 1; k++) SIGNE(hypotf(x - 72 - 24 * (float)k, y - 72) - 6.5f);
         break;
     }
 #undef SIGNE

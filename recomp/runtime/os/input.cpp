@@ -311,6 +311,7 @@ int sorte_imposee(uint64_t ms) {
             for (int i = 0; i < (int)(sizeof noms / sizeof *noms); i++)
                 if (un.substr(deux + 1) == noms[i]) r.push_back({deux == std::string::npos ? 0 : (uint64_t)(atof(un.c_str()) * 1000.0), i});
         }
+        std::stable_sort(r.begin(), r.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         if (s) HLOG("input", "RECOMP_PAD_KIND: %zu change(s)", r.size());
         return r;
     }();
@@ -320,9 +321,12 @@ int sorte_imposee(uint64_t ms) {
     return sorte;
 }
 
-// Pour les mods (hud_mods.h) : la sorte de la dernière manette utilisée, ou de la première branchée tant qu'aucune n'a servi
-int sorte_de_manette(bool xinput) {
-    if (!g_sdl) return xinput ? SAR_HUD_PAD_XBOX : SAR_HUD_PAD_NONE;
+// Pour les mods (hud_mods.h) : la sorte de la dernière manette utilisée, ou de la première branchée tant qu'aucune n'a
+// servi. `lue` : la fenêtre est active (sans SDL, une manette n'est vue qu'alors ; la dernière réponse reste).
+int sorte_de_manette(bool xinput, bool lue) {
+    static int sans_sdl = SAR_HUD_PAD_NONE;
+    if (!g_sdl && lue) sans_sdl = xinput ? SAR_HUD_PAD_XBOX : SAR_HUD_PAD_NONE;
+    if (!g_sdl) return sans_sdl;
     if (g_pads.empty()) return SAR_HUD_PAD_NONE;
     const Pad* p = &g_pads[0];
     for (const Pad& x : g_pads)
@@ -332,8 +336,8 @@ int sorte_de_manette(bool xinput) {
     case 4: return SAR_HUD_PAD_PS3;
     case 5: return SAR_HUD_PAD_PS4;
     case 6: return SAR_HUD_PAD_PS5;
-    case sdl::TYPE_SWITCH_PRO: case 8: case 9: case 10: case 11: return SAR_HUD_PAD_NINTENDO;
-    }
+    case sdl::TYPE_SWITCH_PRO: case 10: return SAR_HUD_PAD_NINTENDO;   // 10 : la paire de Joy-Con
+    }   // un Joy-Con seul, une manette GameCube : A y est en bas, comme sur Xbox
     return SAR_HUD_PAD_OTHER;
 }
 
@@ -686,6 +690,7 @@ HostPad host_poll_input() {
 #endif   // (Linux : les événements de SDL sont traités par le fil principal, present.cpp)
         if (++tour % 30 == 0) suivre_pads();
         sdl::UpdateGamepads();
+        sdl::JoystickID servie = 0;   // la manette utilisée à cette lecture ; celle que le joueur a déjà en main d'abord
         for (Pad& pd : g_pads) {
             if (!lire) break;
             p.xinput = true;
@@ -711,8 +716,15 @@ HostPad host_poll_input() {
             brut_ry = mix(brut_ry, ax(sdl::RIGHTY, true, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE));
             // un bouton, ou un stick à mi-course (pas celui d'une manette posée qui dérive)
             auto penche = [&](int a) { return std::abs((int)sdl::GetGamepadAxis(pd.g, a)) > STICK_MAX / 2; };
-            if (siennes || penche(sdl::LEFTX) || penche(sdl::LEFTY) || penche(sdl::RIGHTX) || penche(sdl::RIGHTY)) g_en_main = pd.id;
+            if (siennes || penche(sdl::LEFTX) || penche(sdl::LEFTY) || penche(sdl::RIGHTX) || penche(sdl::RIGHTY))
+                if (!servie || pd.id == g_en_main) servie = pd.id;
         }
+        // Une autre manette ne prend la main qu'après une demi-seconde sans la première : une même manette se présente
+        // parfois deux fois, la vraie et une copie Xbox un peu en retard (DS4Windows).
+        static uint64_t derniere = 0;
+        const uint64_t t = GetTickCount64();
+        const bool la = std::any_of(g_pads.begin(), g_pads.end(), [](const Pad& x) { return x.id == g_en_main; });
+        if (servie && (servie == g_en_main || !la || t - derniere >= 500)) g_en_main = servie, derniere = t;
     }
     appliquer_vibrations(lire && !menu::ouvert());   // pas de vibrations pendant que le menu en jeu est ouvert
 #ifdef _WIN32
@@ -749,7 +761,7 @@ HostPad host_poll_input() {
     bool pressing = autopress || (press_until >= 0 && GetTickCount64() - t_first < (uint64_t)press_until * 1000);
     const uint64_t ms = GetTickCount64() - t_first;
     const int imposee = sorte_imposee(ms);
-    hud::manette(imposee >= 0 ? imposee : sorte_de_manette(p.xinput));
+    hud::manette(imposee >= 0 ? imposee : sorte_de_manette(p.xinput, lire));
     // partie en ligne d'un greffon (plugin.cpp, session_lock) : ni script, ni enregistrement, ni appui automatique
     const bool session = plugin_session_verrouillee();
     if (!session) input_record(ms, p.buttons | stick_dirs(p.lx, p.ly, BTN_LS_LEFT) | stick_dirs(p.rx, p.ry, BTN_RS_LEFT));

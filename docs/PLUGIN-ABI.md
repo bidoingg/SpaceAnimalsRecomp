@@ -180,12 +180,14 @@ that answers the player during play, with no menu open:
   at start; only before the game's code runs. The runtime's own variables, `RECOMP_CVARS` and a file in
   `romfs_override` win, and the log says which request was left out.
 - **Files of the game.** `game_file` gives other bytes for an entry of `data.zip`, by its path; only before the game's
-  code runs, 64 MB for all plugins. The runtime serves the archive with the new contents after its end and the records
-  of its index leading there (`runtime/os/data_zip.cpp`, after Gyroship's `datazip.rs`); the container on disk is only
-  read. Two plugins and one path: the one loaded later wins, and the log says so. A `data.zip` in `romfs_override` is
+  code runs, 64 MB for all plugins. The runtime serves the archive with the new contents after its end and the record
+  of that path in its index leading there (`runtime/os/data_zip.cpp`, after Gyroship's `datazip.rs`); the container on
+  disk is only read. Files with the same contents often share one place in the archive: only the path you name changes.
+  Two plugins and one path: the one loaded later wins, and the log says so. A `data.zip` in `romfs_override` is
   served as it is.
 - **The controller.** `controller` tells the make of the controller used last, from SDL's type, and the player's
-  mapping (`pad_...` in `recomp.ini`). `RECOMP_PAD_KIND=ps5`, or `0:xbox,45:ps5` with times in seconds, replaces the
+  mapping (`pad_...` in `recomp.ini`). Another controller takes over once the first has been still for half a second: one
+  controller can appear twice, itself and an Xbox copy made by a tool. `RECOMP_PAD_KIND=ps5`, or `0:xbox,45:ps5` with times in seconds, replaces the
   make for a test without the controller (none, other, xbox, ps3, ps4, ps5, nintendo).
 
 `game_file` and `controller` were added after the first release of the extension: `SAR_HUD_HAS` checks the table's size.

@@ -5,7 +5,8 @@
 // taille des noms (u32) ; puis des fiches de 40 octets (position du nom, place des octets à +8, taille dans l'archive à
 // +0x10, taille décodée à +0x18, forme à +0x20 : 1 pour des morceaux LZ4, 0 tels quels) ; puis les noms, chacun fini par
 // un zéro : le FNV-1a 64 du chemin, en hexadécimal sans zéros de tête. Une entrée remplacée est ajoutée après la fin de
-// l'archive, et ses fiches y mènent (d'après Gyroship, crates/gpu/src/datazip.rs, GPL-3).
+// l'archive, et sa fiche y mène (d'après Gyroship, crates/gpu/src/datazip.rs, GPL-3, qui déplace toutes les fiches de la
+// même place ; ici, un seul fichier).
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -363,6 +363,8 @@ void oublier(int g) {
 std::vector<std::pair<std::string, std::string>> variables_moteur() {
     std::lock_guard<std::mutex> lk(g_var_mx);
     g_var_fermees = true;
+    // l'ordre de chargement, pas celui des appels : sar_plugin_init de tous les greffons, puis on_game_loaded de tous
+    std::stable_sort(g_var.begin(), g_var.end(), [](const Variable& a, const Variable& b) { return a.de < b.de; });
     std::vector<std::pair<std::string, std::string>> r;
     for (const Variable& v : g_var) {   // deux greffons, un même nom : le dernier chargé l'emporte
         r.erase(std::remove_if(r.begin(), r.end(), [&](const auto& a) { return a.first == v.nom; }), r.end());
@@ -373,6 +375,7 @@ std::vector<std::pair<std::string, std::string>> variables_moteur() {
 std::vector<data_zip::Entree> fichiers_du_jeu() {
     std::lock_guard<std::mutex> lk(g_fic_mx);
     g_fic_fermes = true;
+    std::stable_sort(g_fic.begin(), g_fic.end(), [](const Fichier& a, const Fichier& b) { return a.de < b.de; });   // de chargement
     std::vector<data_zip::Entree> r;   // deux greffons, un même fichier : le dernier chargé l'emporte
     for (Fichier& f : g_fic) {
         const auto deja = std::find_if(r.begin(), r.end(), [&](const auto& e) { return e.chemin == f.e.chemin; });

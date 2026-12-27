@@ -89,9 +89,6 @@ std::vector<const Entree*> remplacer(std::vector<uint8_t>& index, uint64_t taill
     std::vector<const Entree*> absentes;
     const size_t n = lire<uint32_t>(&index[4]), noms = kEntete + n * kFiche;
     auto fiche = [&](size_t i) { return &index[kEntete + i * kFiche]; };
-    // les fiches d'origine : une entrée remplacée deux fois se retrouve encore à sa place dans l'archive
-    std::vector<uint64_t> places(n);
-    for (size_t i = 0; i < n; i++) places[i] = lire<uint64_t>(fiche(i) + 8);
     for (const Entree& e : entrees) {
         const std::string nom = nom_entree(e.chemin);
         size_t i = 0;
@@ -112,13 +109,12 @@ std::vector<const Entree*> remplacer(std::vector<uint8_t>& index, uint64_t taill
         suite.resize(suite.size() + (size_t)(-(taille + suite.size()) & 15));
         const uint64_t place = taille + suite.size();
         suite.insert(suite.end(), dedans.begin(), dedans.end());
-        for (size_t k = 0; k < n; k++)
-            if (places[k] == places[i]) {
-                ecrire<uint64_t>(fiche(k) + 8, place);
-                ecrire<uint64_t>(fiche(k) + 0x10, dedans.size());
-                ecrire<uint64_t>(fiche(k) + 0x18, e.octets.size());
-                ecrire<uint32_t>(fiche(k) + 0x20, forme);
-            }
+        // cette fiche seule : des fichiers de même contenu partagent souvent leur place (48 300 places dans l'archive du
+        // jeu), et un mod n'en remplace qu'un
+        ecrire<uint64_t>(fiche(i) + 8, place);
+        ecrire<uint64_t>(fiche(i) + 0x10, dedans.size());
+        ecrire<uint64_t>(fiche(i) + 0x18, e.octets.size());
+        ecrire<uint32_t>(fiche(i) + 0x20, forme);
     }
     return absentes;
 }

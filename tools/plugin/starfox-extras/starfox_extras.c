@@ -46,7 +46,7 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_VOLUME] = {"sound_volume", 60, 100},    [R_SECOUSSE] = {"controller_kick", 2, 3},
     [R_TIR] = {"rapid_fire", 1, 7},            [R_CADENCE] = {"rapid_fire_rate", 2, 2},
     [R_STICK_DROIT] = {"right_stick_moves", 1, 1}, [R_COURBE] = {"left_stick_curve", 0, 3},
-    [R_ICONES] = {"button_icons", 0, 3},
+    [R_ICONES] = {"button_icons", 0, 4},
     [R_CHRONO] = {"mission_timer", 0, 1},      [R_BANDES] = {"cutscene_bars", 1, 1},
     [R_DEV] = {"developer_menu", 0, 1},
 };
@@ -519,9 +519,10 @@ static const struct { const char *nom; uint8_t bouton; } kNoms[] = {
     {"pad_button_right", SAR_PAD_RIGHT}, {"k_key_pad_right", SAR_PAD_RIGHT}, {"procon_k_key_pad_right", SAR_PAD_RIGHT},
 };
 
-enum { M_SWITCH, M_PS4, M_PS5, M_XBOX };   // les marques d'icônes
+enum { M_JEU, M_SWITCH, M_PS4, M_PS5, M_XBOX };   // les marques d'icônes ; M_JEU : le jeu tel quel
 
-// L'entrée dont l'image montre l'endroit `place` (SAR_HUD_IN_*) d'une manette de cette marque ; NULL : aucune
+// L'entrée dont l'image montre l'endroit `place` (SAR_HUD_IN_*) d'une manette de cette marque. Un bouton sans icône
+// (palette, Guide, micro) ou un réglage « aucun » : trois points, pas la lettre du jeu, qui serait celle d'un autre bouton.
 static const char *image_de(int marque, int place) {
     // Switch, PlayStation, Xbox : le nom d'une entrée du jeu, ou une image d'icones.h
     static const struct { const char *nintendo; int ps; const char *lettre; int xbox; } places[] = {
@@ -543,9 +544,9 @@ static const char *image_de(int marque, int place) {
     case SAR_HUD_IN_DOWN: return "procon_k_key_pad_down";
     case SAR_HUD_IN_LEFT: return "procon_k_key_pad_left";
     case SAR_HUD_IN_RIGHT: return "procon_k_key_pad_right";
-    case SAR_HUD_IN_TOUCHPAD: return marque == M_PS4 || marque == M_PS5 ? kIcones[I_PAVE].entree : NULL;
+    case SAR_HUD_IN_TOUCHPAD: return kIcones[marque == M_PS4 || marque == M_PS5 ? I_PAVE : I_AUTRE].entree;
     }
-    if (place < 0 || place >= (int)(sizeof places / sizeof *places) || !places[place].nintendo) return NULL;
+    if (place < 0 || place >= (int)(sizeof places / sizeof *places) || !places[place].nintendo) return kIcones[I_AUTRE].entree;
     if (marque == M_SWITCH) return places[place].nintendo;
     if (marque == M_XBOX) return places[place].lettre ? places[place].lettre : kIcones[places[place].xbox].entree;
     return kIcones[marque == M_PS4 && place == SAR_HUD_IN_BACK ? I_SHARE : places[place].ps].entree;
@@ -554,23 +555,24 @@ static const char *image_de(int marque, int place) {
 // Les icônes à montrer : la marque, et la place de chaque bouton de la Switch. Sans manette branchée, la dernière reste.
 static int marque_voulue(SarHudController *m) {
     static int derniere = SAR_HUD_PAD_NONE;
-    m->size = sizeof *m;
-    if (!hud->controller(m)) return M_SWITCH;
+    *m = (SarHudController){.size = sizeof *m};
+    if (!hud->controller(m)) return M_JEU;
     if (m->kind == SAR_HUD_PAD_NONE) m->kind = derniere;
     derniere = m->kind;
     const int ps4 = m->kind == SAR_HUD_PAD_PS4 || m->kind == SAR_HUD_PAD_PS3;
     switch (reglage(R_ICONES)) {
-    case 1: break;                             // celles de la Switch, comme le jeu les a faites
+    case 1: return M_SWITCH;
     case 2: return ps4 ? M_PS4 : M_PS5;
     case 3: return M_XBOX;
+    case 4: break;
     default:
         if (ps4) return M_PS4;
         if (m->kind == SAR_HUD_PAD_PS5) return M_PS5;
         if (m->kind == SAR_HUD_PAD_XBOX || m->kind == SAR_HUD_PAD_OTHER) return M_XBOX;
-        if (m->kind == SAR_HUD_PAD_NINTENDO) return M_SWITCH;   // selon les réglages : un bouton peut en faire un autre
+        if (m->kind == SAR_HUD_PAD_NINTENDO) return M_SWITCH;
     }
-    memset(m->input, 0, sizeof m->input);
-    return M_SWITCH;
+    memset(m->input, 0, sizeof m->input);   // le jeu tel quel : les réglages n'y changent rien
+    return M_JEU;
 }
 
 static const char *nom_glyphe(uint64_t e) {   // un nom court est dans l'entrée même
@@ -590,7 +592,7 @@ static uint64_t image_d_origine(uint64_t e) {
     return o ? o : e ? lire64(e + G_IMAGE) : 0;
 }
 
-// Relie chaque nom à son image ; rend le nombre de noms absents du fichier.
+// Relie chaque nom à son image ; rend le nombre de ceux dont le nom ou l'image manque.
 static int poser_icones(uint64_t table, int n, int marque, const SarHudController *m) {
     int absents = 0;
     for (size_t k = 0; k < sizeof kNoms / sizeof *kNoms; k++) {
@@ -599,8 +601,8 @@ static int poser_icones(uint64_t table, int n, int marque, const SarHudControlle
             absents++;
             continue;
         }
-        const char *source = image_de(marque, m->input[kNoms[k].bouton]);
-        const uint64_t image = source ? image_d_origine(entree_glyphe(table, n, source)) : origine;
+        const uint64_t image = marque == M_JEU ? origine : image_d_origine(entree_glyphe(table, n, image_de(marque, m->input[kNoms[k].bouton])));
+        absents += !image;
         *(uint64_t *)sar_guest_ptr(e + G_ORIGINE) = origine;
         *(uint64_t *)sar_guest_ptr(e + G_IMAGE) = image ? image : origine;
     }
@@ -633,7 +635,7 @@ static void sur_image(SarCpu *c, uint64_t image, void *user) {
     if (absents) essai = image + 30;   // le fichier finit de se charger ? réessayé, puis laissé
     static int essais;
     if (absents && pose.fichier != fichier && ++essais < 20) return;
-    static const char *const noms[] = {"Nintendo Switch", "PlayStation 4", "PlayStation 5", "Xbox"};
+    static const char *const noms[] = {"the game's own", "Nintendo Switch", "PlayStation 4", "PlayStation 5", "Xbox"};
     api->log("button icons: %s (controller %d), %d names, %d missing", noms[marque], m.kind, (int)(sizeof kNoms / sizeof *kNoms) - absents, absents);
     pose.fichier = fichier, pose.table = table, pose.n = n, pose.marque = marque, essais = 0;
     memcpy(pose.place, m.input, 16);
@@ -860,9 +862,9 @@ static void options(const SarUiBuilder *b, void *user) {
     choix(b, R_COURBE, "Left stick curve", "Precise: finer aim near the center. Linear: even all the way. Lively: turns harder with less movement. All reach full speed at the edge.", courbes);
 
     b->section(b, "Buttons on screen");
-    static const char *const icones[] = {"Match my controller", "Nintendo Switch", "PlayStation", "Xbox"};
+    static const char *const icones[] = {"Match my controller", "Nintendo Switch", "PlayStation", "Xbox", "As in the game"};
     choix(b, R_ICONES, "Button icons", "Match my controller: the button you really press, as your controller shows it, also after you remap it. "
-          "Pick a brand if yours is taken for another. A text already on screen may keep its old icon until it is shown again.", icones);
+          "Pick a brand if yours is taken for another. As in the game: the Switch's names, whatever your mapping. A text already on screen may keep its old icon until it is shown again.", icones);
 
     b->section(b, "The game");
     bascule(b, R_CHRONO, "Mission timer", "Shows the time spent in the mission. Takes effect the next time the game starts.");

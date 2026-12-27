@@ -39,8 +39,10 @@ typedef void (*SarHudDrawFn)(const SarHudCanvas *c, void *user);
 // The controller the player holds: what to call its buttons, and which of them does what.
 enum {   // SarHudController.kind
     SAR_HUD_PAD_NONE,          // no controller connected
-    SAR_HUD_PAD_OTHER,         // connected, make unknown: most of these print the letters of an Xbox controller
-    SAR_HUD_PAD_XBOX, SAR_HUD_PAD_PS3, SAR_HUD_PAD_PS4, SAR_HUD_PAD_PS5, SAR_HUD_PAD_NINTENDO
+    SAR_HUD_PAD_OTHER,         // connected, another make: most of these print the letters of an Xbox controller (not all:
+                               // a GameCube controller or a single Joy-Con has A in the south, but X in the east)
+    SAR_HUD_PAD_XBOX, SAR_HUD_PAD_PS3, SAR_HUD_PAD_PS4, SAR_HUD_PAD_PS5,
+    SAR_HUD_PAD_NINTENDO       // the Switch's: Pro Controller, pair of Joy-Cons
 };
 enum {   // SarHudController.input: a place on the controller. South is A on Xbox, cross on PlayStation, B on Nintendo.
     SAR_HUD_IN_NONE, SAR_HUD_IN_SOUTH, SAR_HUD_IN_EAST, SAR_HUD_IN_WEST, SAR_HUD_IN_NORTH,

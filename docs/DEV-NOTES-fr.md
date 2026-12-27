@@ -1131,10 +1131,10 @@ Le jeu (Wwise) écrit son mixage final dans un seul flux `nn::audio::OpenOutputS
   carte son rythme donc la consommation des flux du jeu**, sans dérive entre deux horloges. L'événement du
   flux est signalé dès qu'il y a de la place.
 - Sans périphérique, ou s'il disparaît, l'horloge virtuelle d'avant prend le relais (le jeu n'attend jamais).
+  La sortie est rouverte toutes les secondes.
 - Quand Windows change de sortie par défaut (casque branché, logiciel de diffusion qui prend le son puis le rend), la
   sortie se rouvre sur la nouvelle (`IMMNotificationClient`). Le nombre de canaux reste celui du démarrage : le jeu mixe
   pour lui, et Windows convertit.
-  La sortie est rouverte toutes les secondes.
 
 **Mesures sur 70 s** (écran titre puis cinématique ; carte : 48 kHz, 8 canaux) :
 - 512 trames par écriture, consommation exacte de 48 000 trames/s, **0 manque**, rien de saturé ;
