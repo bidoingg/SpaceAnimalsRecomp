@@ -621,7 +621,8 @@ static int g_regarde;       // les fonctions qu'il faut sont là
 static uint32_t g_etape;    // les étapes du réticule, qu'une cible soit demandée ou non
 static struct { int rayons, clairs, sans; uint32_t depuis; } g_vues;   // pour ce vaisseau : rayons vers une cible, ceux que rien n'arrête ; à ne pas croire ; début de la demande
 static uint64_t g_attente, g_attente_max;   // (essais) ns passées à attendre la physique
-typedef struct { Valeur masque, groupe; float tour; } Regard;   // tour : la taille du vaisseau pour un décor, et un peu plus
+// tour : la taille du vaisseau pour un décor, et un peu plus. sol : ses rayons autour de lui ne passent pas plus bas ; 0 : partout
+typedef struct { Valeur masque, groupe; float tour, sol; } Regard;
 // De ces ressources, physics.raycast ne lit que 32 bits, à +0x28. Celles du jeu sont vides chez le sous-marin, qui ne tire aucun
 // rayon (cela voudrait dire « tout », son propre corps compris), et celles de l'Arwing (0x250) arrêtent aussi le rayon sur des
 // boîtes invisibles, des déclencheurs (0x200) : les nôtres ne gardent que le décor (0x10) et les maillages (0x40). Les formes
@@ -635,7 +636,7 @@ static Valeur filtre_rayon(int i) {
 static int regard_de(uint64_t combat, Regard *g) {
     const uint64_t k = combat ? lire64(combat + 0x30) : 0;
     if (!g_regarde || !bonne(k) || lire_o(k + 0x2f8) != 0x11 || lire_o(k + 0x310) != 0x11) return 0;
-    g->masque = filtre_rayon(0), g->groupe = filtre_rayon(1);
+    g->masque = filtre_rayon(0), g->groupe = filtre_rayon(1), g->tour = g->sol = 0;
     return 1;
 }
 // (essais) Le filtre d'un rayon : les 32 bits de cette ressource, tenue par une poignée si l'adresse est impaire, ou l'octet +9 mis
@@ -997,11 +998,11 @@ static float temps_bloc(const Blocs *r, const Chemin *m, float duree, float part
 static float mur_entre(SarCpu *c, uint64_t vm, const Regard *g, V3 de, V3 a, const But *but, uint64_t *qui) {   // où, de 0 à 1 ; LIBRE : aucun
     const V3 l = moins(a, de), d = unitaire(l), cote = fois(unitaire(vectoriel(d, v3(0, 0, 1))), g->tour), haut = vectoriel(cote, d);
     const float loin = norme(l), k = 0.7071f;
-    const V3 bords[8] = {cote, haut, fois(cote, -1), fois(haut, -1), fois(plus(cote, haut), k), fois(moins(cote, haut), k), fois(moins(haut, cote), k), fois(plus(cote, haut), -k)};
-    V3 ou;
+    V3 bords[8] = {cote, haut, fois(cote, -1), fois(haut, -1), fois(plus(cote, haut), k), fois(moins(cote, haut), k), fois(moins(haut, cote), k), fois(plus(cote, haut), -k)}, milieu = v3(0, 0, g->sol), ou;
+    for (int i = 0; i < 8 && g->sol > 0; i++) bords[i].z = fmaxf(bords[i].z, g->sol);
     attendre_physique(c, vm);
     for (int i = 0; i < 9; i++) {
-        const V3 x = i ? bords[i - 1] : (V3){0, 0, 0};
+        const V3 x = i ? bords[i - 1] : milieu;
         if (!degage(c, vm, g, plus(de, x), plus(a, x), but, &ou, qui)) return fini(ou) ? borne(norme(moins(ou, plus(de, x))) / fmaxf(loin, 1), 0, 1) : 0;
     }
     const int n = (int)borne(ceilf(loin / VIS_PAS), 2, 16), phase = (int)g_etape;   // d'une étape à l'autre, les vis passent ailleurs
@@ -1060,7 +1061,7 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
         *r = (Voie){.barre = 15};
         return;
     }
-    g.tour = axe->vire == VIRE_SOUSMARIN ? TOUR_SOUSMARIN : 75;
+    g.tour = axe->vire == VIRE_SOUSMARIN ? TOUR_SOUSMARIN : 75, g.sol = axe->vire <= 0 ? 5 : 0;   // le Landmaster roule : le sol n'est pas un mur
     V3 mene = e ? ecarter(e, axe->o, axe->d, v->p, v->rayon, vitesse) : v->p;
     const Chemin droit = chemin(axe, moins(mene, axe->o), loin, duree);
     attendre_physique(c, vm);   // avant boite_physique ; regarder ne l'a pas fait si aucun rayon n'était à tirer
@@ -1132,7 +1133,7 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
         const char *const quoi = gene ? nom_de(gene) : v->cachee ? "what hides the target" : libre ? "nothing any more" : "a wall";
         if (!r->barre) api->log("check path: clear again");
         else if (r->detour) api->log("check path: %.30s is in the way, goes past it (%.0f, %.0f), %d objects near", quoi, kDetours[r->detour - 1][0], kDetours[r->detour - 1][1], blocs.n);
-        else api->log("check path: %.30s is in the way, following stops, %d objects near", quoi, blocs.n);
+        else api->log("check path: %.30s is in the way, the ship is left to the player, %d objects near", quoi, blocs.n);
     }
 }
 // (essais) Le bouclier vient de baisser : ce qui est tout près, les objets et le décor

@@ -288,6 +288,196 @@ static void essai_suivi(void) {
     }
 }
 
+// ---- l'aide : le joueur pousse, le vaisseau se pose
+// Des joueurs, qui voient avec 180 ms de retard. 0 : il connaît l'angle à donner, sa main se trompe un peu. 1 : à fond vers elle,
+// puis plus rien. 2 : il dose par crans. 3 : tout ou rien sur chaque axe, comme avec une croix.
+enum { RETARD = 11 };
+typedef struct { float ex[RETARD], ey[RETARD], gx[RETARD], gy[RETARD], x, y, bx, by; int k; } Joueur;
+static void jouer(Joueur *h, int type, const Nef *n, V3 cible) {
+    const V3 d = moins(cible, n->pos), a = ligne(n);
+    const int i = h->k++ % RETARD;
+    const float vx = h->ex[i], vy = h->ey[i], gx = h->gx[i], gy = h->gy[i], err = sqrtf(vx * vx + vy * vy);
+    h->ex[i] = -replier(lacet_de(d) - lacet_de(a)), h->ey[i] = -(tangage_de(d) - tangage_de(a));
+    h->gx[i] = -replier(lacet_de(d) - n->rl), h->gy[i] = -(tangage_de(d) - n->rt);
+    if (h->k <= RETARD) return;
+    float x, y;
+    if (type == 0) {
+        if (h->k % 20 == 0) h->bx = hasard(-0.12f, 0.12f), h->by = hasard(-0.12f, 0.12f);
+        x = ((n->libre ? 0 : gx) + 1.2f * vx) / 41 + h->bx, y = (gy + 0.8f * vy) / 41 + h->by;
+    } else if (type == 3) {
+        x = fabsf(vx) > 3 ? copysignf(1, vx) : 0, y = fabsf(vy) > 3 ? copysignf(1, vy) : 0;
+    } else {
+        const float f = type == 1 ? (err > 3 ? 1 : 0) : err > 12 ? 1 : err > 5 ? 0.6f : err > 2 ? 0.3f : 0.15f;
+        x = err > 0 ? vx / err * f : 0, y = err > 0 ? vy / err * f : 0;
+    }
+    const float m = fmaxf(1, sqrtf(x * x + y * y));
+    h->x += 0.35f * (x / m - h->x), h->y += 0.35f * (y / m - h->y);   // le pouce
+}
+static Nef nef(int genre) {   // 3 : l'Arwing en zone ouverte
+    const int g = genre == 3 ? ARWING : genre;
+    return (Nef){.genre = g, .libre = genre == 3, .avance = g == ARWING ? 1200 : g == LANDMASTER ? 425 : 400};
+}
+static float lisse(int g) { return g == ARWING ? 0.2f : g == LANDMASTER ? 0.4f : 0.6f; }   // ce que le jeu fait du stick avant
+static void essai_aide(void) {
+    static const char *const noms[] = {"Arwing", "Landmaster", "Blue Marine", "Arwing (libre)"}, *const types[] = {"juste", "à fond ou rien", "par crans", "croix"};
+    float x = 0, y = 0;
+    // Du hasard, y compris une cible sur le vaisseau : jamais plus que ce qu'il pousse, jamais contre lui, rien au repos
+    for (int i = 0; i < 3000; i++) {
+        Aide s = {0};
+        const float force = i % 10 ? hasard(0, 1) : 0;
+        for (int k = 0; k < 20; k++) {
+            const int repos = rand() % 5 == 0;
+            const float m = repos ? 0 : hasard(0, 60), sens = hasard(-3.1416f, 3.1416f);
+            const Vol e = {.genre = rand() % 3, .libre = rand() & 1, .pos = v3(hasard(-100, 100), 0, 0), .axe = unitaire(v3(hasard(-1, 1), hasard(-1, 1), hasard(-1, 1))),
+                           .tangage = hasard(-90, 90), .lacet = hasard(-60, 60), .rail_tangage = hasard(-30, 30), .rail_lacet = hasard(-720, 720), .jx = m * cosf(sens), .jy = m * sinf(sens)};
+            const V3 p = rand() % 50 ? v3(hasard(-9000, 9000), hasard(-9000, 9000), hasard(-2000, 2000)) : e.pos;
+            x = e.jx, y = e.jy;
+            const int aide = aider(&s, &e, rand() % 10 != 0, p, force, &x, &y);
+            VOIR(isfinite(x) && isfinite(y) && fabsf(x) <= 60 && fabsf(y) <= 60, "stick %f %f", x, y);
+            VOIR(aide || (x == e.jx && y == e.jy), "sans aide, le stick ne change pas");
+            VOIR(!repos || !aide, "au repos : (%f, %f)", x, y);
+            VOIR(force > 0 || !aide, "force 0 : jamais");
+            VOIR(sqrtf((x - e.jx) * (x - e.jx) + (y - e.jy) * (y - e.jy)) <= m * fminf(1, 1.5f * force) + 0.01f, "elle ajoute plus qu'il ne pousse");
+            VOIR(x * e.jx + y * e.jy >= -0.1f, "elle va contre lui : (%f, %f) pour (%f, %f)", x, y, e.jx, e.jy);
+        }
+    }
+    for (int genre = 0; genre < 4; genre++) {
+        const int g = genre == 3 ? ARWING : genre;
+        const float haut = g == LANDMASTER ? 5 : 0;   // sa tourelle au repos regarde 5 degrés plus haut
+        for (int cote = -1; cote <= 1; cote += 2) for (int cas = 0; cas < 5; cas++) {
+            // 0 : poussé ailleurs. 1 : un peu trop vers elle, il s'y pose. 2 : à fond, il passe. 3 : elle est devant et il esquive à
+            // fond. 4 : il lâche la cible en route.
+            const float ou = cas == 3 ? 0 : 14.0f * (float)cote;
+            Nef n = nef(genre), seul = n;
+            Aide s = {0};
+            V3 p = v3(4000 * cosf(ou / DEG), 4000 * sinf(ou / DEG), 4000 * tanf(haut / DEG));
+            const float but = cas == 0 ? (float)cote : -(float)cote, m = cas == 1 ? (genre == 3 ? 0.2f : g == LANDMASTER ? 0.24f : 0.5f) : 1;
+            float mx = 0, pres = 0, pres_seul = 0, saut = 0, dx = 0;
+            for (int k = 0; k < 150; k++) {
+                mx += lisse(g) * (but * m - mx);
+                x = mx * 60, y = 0;
+                const Vol e = vol(&n, x, y);
+                const int aide = aider(&s, &e, cas != 4 || k < 20, p, 0.6f, &x, &y);
+                if (cas == 0) VOIR(!aide, "%s, poussé ailleurs : (%f, %f) au lieu de %f", noms[genre], x, y, e.jx);
+                if (cas == 4 && k >= 30) VOIR(!aide, "%s, lâché : encore (%f, %f)", noms[genre], x - e.jx, y);
+                saut = fmaxf(saut, fabsf(x - e.jx - dx)), dx = x - e.jx;
+                avancer(&n, x, y), avancer(&seul, e.jx, 0), p.x += n.avance * ETAPE;
+                if (k == 90) pres = fabsf(replier(lacet_de(moins(p, n.pos)) - lacet_de(ligne(&n)))), pres_seul = fabsf(replier(lacet_de(moins(p, seul.pos)) - lacet_de(ligne(&seul))));
+                if (cas == 3 && k == 24) VOIR(fabsf(n.pos.y) > 0.93f * fabsf(seul.pos.y), "%s, une esquive retenue : %.0f au lieu de %.0f", noms[genre], n.pos.y, seul.pos.y);
+                if (cas == 2 && k == 110) VOIR(genre == 3 || fabsf(n.l - seul.l) < 4, "%s, poussé à fond, il ne passe pas : %.1f au lieu de %.1f", noms[genre], n.l, seul.l);
+            }
+            VOIR(saut <= 13, "%s, cas %d : un à-coup de %.1f", noms[genre], cas, saut);
+            if (cas == 1) VOIR(pres < 2.5f && pres < 0.6f * pres_seul, "%s, il ne se pose pas : à %.1f degrés, sans aide %.1f", noms[genre], pres, pres_seul);
+        }
+        // Poussé à côté d'elle, à 60 ou 90 degrés de sa direction : rien. De près non plus, même droit vers elle
+        for (int i = 0; i < 12; i++) {
+            const Nef n = nef(genre);
+            Aide s = {0};
+            const float m = 12.0f * (float)(1 + i % 3), sens = (i / 3 % 2 ? 90 : 60) * (i / 6 ? 1.0f : -1.0f) / DEG;
+            const V3 p = v3(4000, 0, 4000 * tanf((haut + 14) / DEG));
+            for (int k = 0; k < 40; k++) {
+                const Vol e = vol(&n, x = m * sinf(sens), y = -m * cosf(sens));
+                VOIR(!aider(&s, &e, 1, p, 0.6f, &x, &y), "%s, poussé à côté d'elle (%d) : (%f, %f) au lieu de (%f, %f)", noms[genre], i, x, y, e.jx, e.jy);
+            }
+            s = (Aide){0};
+            for (int k = 0; k < 40; k++) {
+                const float loin = g == BLUE_MARINE ? 250 : 450;
+                const Vol e = vol(&n, x = i % 2 ? 30 : -30, y = 0);
+                VOIR(!aider(&s, &e, 1, v3(loin, (i % 2 ? -0.25f : 0.25f) * loin, 0), 0.6f, &x, &y), "%s, de près : %f au lieu de %f", noms[genre], x, e.jx);
+            }
+        }
+        if (g == LANDMASTER) {   // la cible à la hauteur où la tourelle se tient au repos : rien à changer en hauteur
+            Nef n = nef(genre);
+            Aide s = {0};
+            n.tour_t = 5;
+            for (int k = 0; k < 40; k++) {
+                const Vol e = vol(&n, x = -30, y = 0);
+                aider(&s, &e, 1, v3(4000 * cosf(14 / DEG), 4000 * sinf(14 / DEG), 4000 * tanf(5 / DEG)), 0.6f, &x, &y);
+                VOIR(x < -30 && fabsf(y) < 1, "%s, à sa hauteur : (%f, %f)", noms[genre], x, y);
+            }
+        }
+        // Il s'en va d'elle : le vaisseau part comme sans aide. 0 : posé dessus d'une petite poussée, puis à fond vers le haut ;
+        // 1 : de l'autre côté ; 2 : il allait vers elle, a lâché le stick, et elle vient devant lui ; 3 à 5 : elle est devant
+        // lui, il pousse peu, de côté ; 6 : elle est à 45 degrés sur le côté, et il part en diagonale ; 7 : posé dessus en
+        // poussant un peu trop, puis à fond du même côté.
+        for (int cas = 0; cas < 8; cas++) {
+            const float ou = cas < 3 || cas == 7 ? 14 : cas < 6 ? 0 : 45, peu = (const float[]){0.15f, 0.2f, 0.3f}[cas >= 3 && cas < 6 ? cas - 3 : 0], r = 0.7071f;
+            const int avant = cas < 2 ? 180 : cas == 2 ? 38 : cas == 7 ? 120 : 0, duree = cas < 3 ? 15 : cas == 7 ? 40 : cas < 6 ? 120 : 60;
+            const float px = cas == 0 ? 0 : cas == 1 || cas == 2 ? 1 : cas < 6 ? -peu : cas == 7 ? -1 : -r, py = cas == 0 ? -1 : cas == 6 ? -r : 0;
+            V3 fait[2];
+            for (int f = 0; f < 2; f++) {
+                Nef n = nef(genre);
+                Aide s = {0};
+                V3 p = v3(4000 * cosf(ou / DEG), 4000 * sinf(ou / DEG), 4000 * tanf(haut / DEG)), de = n.pos;
+                float mx = 0, my = 0, l = 0, t = 0;
+                for (int k = 0; k < avant + duree; k++) {
+                    const int va = k >= avant;
+                    mx += lisse(g) * ((va ? px : cas == 2 ? (k < 8 ? -1 : 0) : cas == 7 ? (genre == 3 ? (k < 60 ? -0.21f : -0.084f) : g == LANDMASTER ? -0.4f : -0.5f) : k < 60 ? -0.21f : -0.084f) - mx), my += lisse(g) * ((va ? py : 0) - my);
+                    if (k == avant) de = n.pos, l = n.l, t = n.t;
+                    if (cas == 2 && k == avant) p = plus(n.pos, fois(vers(n.rl + n.l, n.rt + haut), 4000));
+                    const Vol e = vol(&n, x = mx * 60, y = my * 60);
+                    if (f || !va) aider(&s, &e, 1, p, 0.6f, &x, &y);   // sans aide : à partir du même endroit
+                    avancer(&n, x, y), p.x += n.avance * ETAPE;
+                }
+                fait[f] = cas < 3 ? v3(0, n.l - l, n.t - t) : moins(n.pos, de);
+            }
+            const float seul = cas == 0 || cas == 6 ? fait[0].z : fait[0].y, aide = cas == 0 || cas == 6 ? fait[1].z : fait[1].y;
+            VOIR((g == LANDMASTER && (cas == 0 || cas == 6)) || (genre == 3 && cas >= 3 && cas < 6) || aide / seul > (cas >= 3 && cas < 6 ? 0.75f : 0.88f), "%s, il s'en va d'elle (%d), et il est retenu : %.1f au lieu de %.1f", noms[genre], cas, aide, seul);
+        }
+        // Elle ondule presque devant lui, à quelques degrés : il corrige peu, d'un côté puis de l'autre, et l'aide reste
+        float centre[2] = {0};
+        for (int i = 0; i < 40; i++) for (int aide = 0; aide < 2; aide++) {
+            srand((unsigned)(i * 7 + genre));
+            Nef n = nef(genre);
+            const float dist = hasard(2500, 6000), per = hasard(1.5f, 4), ph = hasard(0, 6), am = hasard(1, 4);
+            Aide s = {0};
+            Joueur h = {0};
+            float mx = 0, my = 0;
+            for (int k = 0; k < 240; k++) {
+                const float w = am * sinf(6.28f * (float)k * ETAPE / per + ph), v = am * 0.5f * cosf(5 * (float)k * ETAPE / per + ph), avec = genre == 3 ? 0 : 1;
+                const V3 p = v3(n.pos.x + dist * cosf(w / DEG), avec * n.pos.y + dist * sinf(w / DEG), avec * n.pos.z + dist * tanf((haut + v) / DEG));
+                jouer(&h, 2, &n, p);
+                mx += lisse(g) * (h.x - mx), my += lisse(g) * (h.y - my);
+                x = mx * 60, y = my * 60;
+                const Vol e = vol(&n, x, y);
+                if (aide) aider(&s, &e, 1, p, 0.6f, &x, &y);
+                avancer(&n, x, y);
+                if (k >= 60) centre[aide] += ecart_angle(moins(p, n.pos), ligne(&n)) / (40 * 180);
+            }
+        }
+        VOIR(centre[1] < 1 && centre[1] < 0.35f * centre[0], "%s, presque devant lui : à %.1f degrés, sans aide %.1f", noms[genre], centre[1], centre[0]);
+        for (int type = 0; type < 4; type++) {
+            float moy[2] = {0}, dedans[2] = {0}, total = 0;
+            for (int i = 0; i < 80; i++) for (int aide = 0; aide < 2; aide++) {   // les mêmes combats, sans et avec
+                srand((unsigned)(i * 7 + genre));
+                Nef n = nef(genre);
+                const float dist = hasard(2500, 6000), la = hasard(-22, 22), ta = hasard(-10, 14), per = hasard(1.5f, 4), ph = hasard(0, 6);
+                V3 p = v3(dist * cosf(la / DEG), dist * sinf(la / DEG), dist * sinf(ta / DEG));
+                if (g == LANDMASTER) p.z = fabsf(p.z) + 100;
+                const V3 v = v3(n.avance, hasard(-250, 250), hasard(-80, 80));
+                Aide s = {0};
+                Joueur h = {0};
+                float mx = 0, my = 0;
+                for (int k = 0; k < 240; k++) {
+                    jouer(&h, type, &n, p);
+                    mx += lisse(g) * (h.x - mx), my += lisse(g) * (h.y - my);
+                    x = mx * 60, y = my * 60;
+                    const Vol e = vol(&n, x, y);
+                    if (aide) aider(&s, &e, 1, p, 0.6f, &x, &y);
+                    avancer(&n, x, y);
+                    const float w = 250 * cosf(6.28f * (float)k * ETAPE / per + ph), a = ecart_angle(moins(p, n.pos), ligne(&n));
+                    p = plus(p, fois(plus(v, v3(0, w, w * 0.3f)), ETAPE));
+                    if (k >= 60) moy[aide] += a, dedans[aide] += a < 3, total += 0.5f;
+                }
+            }
+            printf("  aide %-14s joueur %-14s : à %4.1f degrés de la cible (sans aide %4.1f), à moins de 3 degrés %3.0f %% du temps (%3.0f %%)\n", noms[genre], types[type],
+                   moy[1] / total, moy[0] / total, 100 * dedans[1] / total, 100 * dedans[0] / total);
+            VOIR(moy[1] < 0.8f * moy[0] && dedans[1] > dedans[0] + 0.1f * total, "%s, %s : l'aide n'aide pas", noms[genre], types[type]);
+        }
+    }
+    srand(7);
+}
+
 // Le bouton relâché : quel que soit le cap, la correction s'efface sans que le vaisseau parte ailleurs
 static void essai_lacher(void) {
     for (int k = 0; k < 48; k++) {
@@ -507,6 +697,7 @@ int main(void) {
     essai_tirs();
     essai_verrou();
     essai_suivi();
+    essai_aide();
     essai_lacher();
     essai_caps();
     essai_ecart();

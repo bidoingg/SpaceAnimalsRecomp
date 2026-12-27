@@ -20,6 +20,7 @@
 //
 // RECOMP_EXTRAS_LOG=1 : réticule, coups au but, ennemis abattus, cibles, tirs et ralenti dans le journal (essais).
 // RECOMP_EXTRAS_COCKPIT=n : ce que la vue intérieure laisse de côté (essais ; 1 les panneaux du jeu, 2 ses écrans, 4 sa caméra).
+// RECOMP_EXTRAS_PLAYER=1 : le stick gauche est poussé vers la cible verrouillée, comme par un joueur (essais sans personne).
 // RECOMP_EXTRAS_DELAY=ms : le retard de l'image sur le jeu, pour poser les marques (essais ; 16 sinon).
 #include "icones.h"
 #include "plugin/sar_hud.h"
@@ -36,7 +37,7 @@
 static const SarPluginApi *api;   // NULL dans le launcher
 static const SarHudApi *hud;      // NULL sur un runtime sans l'extension « hud »
 static const SarUiApi *ui;
-static int g_trace;
+static int g_trace, g_joueur;
 
 // ------------------------------------------------------------------------------------------------------------ réglages
 
@@ -61,7 +62,7 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_CHRONO] = {"mission_timer", 0, 1},      [R_BANDES] = {"cutscene_bars", 1, 1},
     [R_DEV] = {"developer_menu", 0, 1},
     [R_VERROU] = {"target_lock", 0, 3},        [R_BOUTON_VERROU] = {"target_lock_button", 0, 4},
-    [R_SUIVI] = {"follow_strength", 60, 100},  [R_FLECHIR] = {"shot_bending", 10, 20},
+    [R_SUIVI] = {"steering_help", 60, 100},    [R_FLECHIR] = {"shot_bending", 10, 20},
     [R_PORTEE] = {"lock_range", 100, 150},     [R_PARTIES] = {"enemy_parts", 1, 1},
     [R_RALENTI] = {"slow_motion", 0, 2},       [R_BOUTON_RALENTI] = {"slow_motion_button", 0, 4},
     [R_VITESSE] = {"slow_motion_speed", 45, 80}, [R_DUREE] = {"slow_motion_length", 2, 6},
@@ -1083,18 +1084,17 @@ static void options_combat(const SarUiBuilder *b) {
     static const char *const boutons[] = {"ZL (LT or L2)", "L (LB or L1)", "Left stick click", "Right stick click", "D-pad left"};
     const int jeu = ui->host == SAR_UI_HOST_GAME;   // l'écran de démarrage ne sait pas encore ce que le jeu permet
     if (jeu && !g_vise_sure) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
-    choix(b, R_VERROU, "Target lock", SUIVRE
-          ? "Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Orange mark: your lasers reach it. "
-            "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
-            "and holding the button locks and follows."
-          : "Locks on to the enemy nearest the reticle, and your shots go to it. You fly the ship. Orange mark: your lasers reach it. "
-            "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
-            "and holding the button keeps the lock on one enemy.", modes);
+    choix(b, R_VERROU, "Target lock", "Locks on to the enemy nearest the reticle, and your shots go to it. Orange mark: your lasers reach it. "
+          "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
+          "and holding the button keeps the lock on one enemy.", modes);
     const int sans = !reglage(R_VERROU);
     b->disabled(b, sans);
     choix(b, R_BOUTON_VERROU, "Lock button", "It no longer does what it did before: with ZL (L2), tilt and roll left with L (L1).", boutons);
     if (visee >= 0 && visee == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
-    if (SUIVRE) curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Push the left stick well past halfway to steer away. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
+    if (SUIVRE == AIDE)
+        curseur(b, R_SUIVI, "Steering help", "While locked, push the left stick toward the enemy and the ship settles on it. It never turns without your push, lets go when something "
+                "is in the way, and passes the enemy if you keep pushing all the way. 0: no help. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
+    if (SUIVRE == SEUL) curseur(b, R_SUIVI, "Follow strength", "For tests: how firmly the ship turns with the target by itself.", 0, 100, 5, "%.0f %%");
     curseur(b, R_FLECHIR, "Shot bending", "Your lasers turn toward the target when you aim within this angle of it. 0: they go straight ahead.", 0, 20, 1, "%.0f degrees");
     curseur(b, R_PORTEE, "Lock range", "From how far away a target can be locked. Lasers reach about half of the normal range.", 50, 150, 10, "%.0f %%");
     bascule(b, R_PARTIES, "Enemy parts", "On bosses, locks on to one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss.");
@@ -1208,6 +1208,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     api = a;
     const char *trace = a->cfg_get("RECOMP_EXTRAS_LOG");
     g_trace = trace && *trace && *trace != '0';
+    const char *joueur = a->cfg_get("RECOMP_EXTRAS_PLAYER");
+    g_joueur = joueur && *joueur == '1';
     const char *retard = a->cfg_get("RECOMP_EXTRAS_DELAY");
     if (retard && *retard) g_retard_image = (int64_t)borne((float)atoi(retard), 0, 60) * 1000000;
     lire_reglages(lire_du_jeu, NULL);
@@ -1269,7 +1271,7 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
            "slow motion %d (effects %d), cockpit models %d camera %d panels %d", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
            g_ralenti_sur, effets, g_modeles_surs, camera, g_panneaux_surs);
     if (g_trace)
-        a->log("settings: lock %d with button %d, follow %d, bending %d, range %d, parts %d; slow motion %d with button %d, speed %d, length %d, refill %d; rapid fire %d; "
+        a->log("settings: lock %d with button %d, steering help %d, bending %d, range %d, parts %d; slow motion %d with button %d, speed %d, length %d, refill %d; rapid fire %d; "
                "cockpit screens %d, height %d, clean %d, targeting %d, interior %d, without %d; "
                "picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
                reglage(R_BOUTON_RALENTI), reglage(R_VITESSE), reglage(R_DUREE), reglage(R_RECHARGE), reglage(R_TIR), reglage(R_COCKPIT), reglage(R_HAUSSE), reglage(R_EPURE),
