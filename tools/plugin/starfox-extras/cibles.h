@@ -1132,7 +1132,7 @@ static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *ax
         const char *const quoi = gene ? nom_de(gene) : v->cachee ? "what hides the target" : libre ? "nothing any more" : "a wall";
         if (!r->barre) api->log("check path: clear again");
         else if (r->detour) api->log("check path: %.30s is in the way, goes past it (%.0f, %.0f), %d objects near", quoi, kDetours[r->detour - 1][0], kDetours[r->detour - 1][1], blocs.n);
-        else api->log("check path: %.30s is in the way, following stops, %d objects near", quoi, blocs.n);
+        else api->log("check path: %.30s is in the way, the ship is left to the player, %d objects near", quoi, blocs.n);
     }
 }
 // (essais) Le bouclier vient de baisser : ce qui est tout près, les objets et le décor

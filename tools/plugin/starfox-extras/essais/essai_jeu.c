@@ -2,9 +2,9 @@
 // entre entités), mêmes appels ; les fonctions du moteur sont refaites ici en quelques lignes, d'après ce que les notes en
 // disent. Il ne prouve donc pas que le jeu se comporte ainsi, mais que le greffon fait ce qu'il doit si c'est le cas.
 //   gcc -std=c11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -I ../../../../recomp/runtime -o essai_jeu essai_jeu.c -lm
-//   ./essai_jeu [dossier où écrire des images de l'écran, en .ppm]
+//   ./essai_jeu [dossier où écrire des images de l'écran, en .ppm [1 à 4 : un quart des essais, pour les lancer ensemble]]
 #define _GNU_SOURCE
-static int g_suivre = 1;   // les essais du suivi, même quand le greffon est construit sans
+static int g_suivre = 2;   // les essais du suivi, même si le greffon est construit pour seulement aider (1)
 #define SUIVRE g_suivre
 #include "../starfox_extras.c"
 
@@ -404,6 +404,7 @@ static int g_appuis_a;              // combien de fois A a été appuyé
 static double g_reste;
 static int g_etapes;
 static void passer(int ms, Mains m) {
+    static int pousse;   // sinon, le stick gauche est celui que l'essai a posé dans g_stick
     static uint64_t pad, img;
     const uint64_t fin = g_ns + (uint64_t)ms * 1000000u;
     g_tous = 0;
@@ -411,6 +412,7 @@ static void passer(int ms, Mains m) {
         if (g_ns >= pad) {
             SarPad p = {.size = sizeof p, .buttons = m.boutons, .lx = m.lx, .ly = m.ly, .rx = m.rx, .ry = m.ry};
             g_filtre(&p, NULL);
+            if (m.lx || m.ly || pousse) g_stick[0] = (float)p.lx / 32767, g_stick[1] = (float)-p.ly / 32767, pousse = m.lx || m.ly;
             if ((p.buttons & B(SAR_PAD_A)) && !(g_vus & B(SAR_PAD_A))) g_appuis_a++;
             g_vus = p.buttons, g_tous |= p.buttons, pad = g_ns + 16667000;
         }
@@ -549,7 +551,7 @@ static void essai_verrou(void) {
     passer(600, tenu);
     const V3 p = g_pose[g_ent_vaisseau].p;
     float e = ecart_angle(moins(verrou().p, p), ligne_du_vaisseau());
-    VOIR(e < 1.5f, "le vaisseau l'a suivie : %f degrés", e);
+    VOIR(e < 1.5f || SUIVRE != SEUL, "le vaisseau l'a suivie : %f degrés", e);
     VOIR(fabsf(verrou().p.z - 81) < 0.5f, "la hauteur de visée compte : %f", verrou().p.z);
     peindre("2-suivi");
     // une autre cible, d'un coup de stick à droite ; ni demi-tour ni looping
@@ -763,17 +765,40 @@ static void essai_vue(void) {
     remettre();
 }
 // Une cible qui fuit en zigzag à travers des astéroïdes : combien en touche-t-on, selon que le vaisseau suit sans rien
-// éviter (0), suit en évitant (1), va tout droit (2) ?
+// éviter (0), suit en évitant (1), va tout droit (2) ? Un joueur la poursuit au stick, en évitant ce qu'il voit venir ou en
+// fonçant : seul (3, 5), ou aidé (4, 6).
+typedef struct { int ent; V3 demi, v; int touche; uint8_t *o; } Caillou;
+static void piloter(const Caillou *r, int n, V3 cible, int evite) {   // ce qu'il voit a 180 ms ; il dose par crans, son pouce prend un instant
+    static float vu[11][2];
+    static int k;
+    const V3 s = g_pose[g_ent_vaisseau].p, a = ligne_du_vaisseau(), d = moins(cible, s), va = v3(a.x * g_vitesse, 1.4f * a.y * g_vitesse, 1.4f * a.z * g_vitesse);
+    float *q = vu[k++ % 11], x = q[0], y = q[1];
+    q[0] = -replier(lacet_de(d) - lacet_de(a)), q[1] = -(tangage_de(d) - tangage_de(a));
+    const float err = sqrtf(q[0] * q[0] + q[1] * q[1]), cran_ = err > 12 ? 1 : err > 5 ? 0.6f : err > 2 ? 0.3f : 0.15f;
+    q[0] *= err > 0 ? cran_ / err : 0, q[1] *= err > 0 ? cran_ / err : 0;
+    for (int i = 0; i < n && evite; i++) {
+        const V3 e = moins(g_pose[r[i].ent].p, s), v = moins(r[i].v, va);
+        const float tt = -scalaire(e, v) / fmaxf(scalaire(v, v), 1);
+        if (tt < 0.1f || tt > 1) continue;
+        const V3 p = plus(e, fois(v, tt));   // où elle passe
+        if (fabsf(p.y) > r[i].demi.y + 110 || fabsf(p.z) > r[i].demi.z + 90) continue;
+        const float m = fmaxf(sqrtf(p.y * p.y + p.z * p.z), 1);
+        q[0] = p.y / m, q[1] = p.z / m;   // à fond, de l'autre côté
+        break;
+    }
+    g_stick[0] += 0.35f * (x - g_stick[0]), g_stick[1] += 0.35f * (y - g_stick[1]);
+}
 static int g_fuyard = -1;
 static uint8_t *g_fuyard_o;
 static double g_ecart_somme;
 static int g_ecart_n;
 static int traverser(int graine, int comment, int combien, float mobiles) {
     const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
-    static struct { int ent; V3 demi, v; int touche; uint8_t *o; } roches[200];
+    static Caillou roches[200];
     remettre();
+    if (comment > 2) g_suivre = AIDE;
     srand((unsigned)graine);
-    regler(R_VERROU, 1), regler(R_SUIVI, comment == 2 ? 0 : 60);
+    regler(R_VERROU, 1), regler(R_SUIVI, comment == 2 || comment == 3 || comment == 5 ? 0 : 60);
     g_fuyard_o = motif(v3(3000, 0, 0), 1, 1), g_fuyard = g_nents - 1;
     for (int i = 0; i < combien; i++) {
         V3 p = v3(2500 + (float)(rand() % 36000), (float)(rand() % 2400 - 1200), (float)(rand() % 1400 - 700));
@@ -799,11 +824,12 @@ static int traverser(int graine, int comment, int combien, float mobiles) {
             const V3 d = moins(s, *p);
             if (!roches[i].touche && fabsf(d.x) < roches[i].demi.x + 50 && fabsf(d.y) < roches[i].demi.y + 50 && fabsf(d.z) < roches[i].demi.z + 30) roches[i].touche = 1, touches++;
         }
+        if (comment > 2) piloter(roches, combien, f, comment < 5);
         passer(17, tenu);
         const Verrou v = verrou();
         if (v.actif) g_ecart_somme += v.angle, g_ecart_n++;
     }
-    regler(R_SUIVI, 60);
+    regler(R_SUIVI, 60), g_suivre = SEUL;
     return touches;
 }
 // Un canyon, son sol, des arches ; la cible file de l'un à l'autre bord, au ras des parois ou du sol, à cette distance.
@@ -853,6 +879,14 @@ static void essai_champ(void) {
             for (int k = 0; k < 3; k++) total[k] += traverser(graine, k, 150, (float)mobiles), ecart[k] += g_ecart_n ? g_ecart_somme / g_ecart_n : 90;
         printf("astéroïdes (vitesse %d) : %d touchés en suivant sans éviter, %d en suivant, %d tout droit ; écart moyen %.1f, %.1f, %.1f degrés\n", mobiles, total[0], total[1], total[2],
                ecart[0] / 12, ecart[1] / 12, ecart[2] / 12);
+        int joueur[4] = {0};
+        double loin[4] = {0};
+        for (int graine = 1; graine <= 12; graine++)
+            for (int k = 0; k < 4; k++) joueur[k] += traverser(graine, 3 + k, 150, (float)mobiles), loin[k] += g_ecart_n ? g_ecart_somme / g_ecart_n : 90;
+        printf("  un joueur qui les évite : %d touchés, %d avec l'aide ; qui fonce : %d, %d avec l'aide ; écart moyen %.1f, %.1f ; %.1f, %.1f degrés\n", joueur[0], joueur[1], joueur[2], joueur[3],
+               loin[0] / 12, loin[1] / 12, loin[2] / 12, loin[3] / 12);
+        // douze vols, c'est peu : sur 160, l'aide en touche un cinquième de moins à celui qui évite, autant à celui qui fonce
+        VOIR((joueur[1] + joueur[3]) * 100 <= (joueur[0] + joueur[2]) * 115 + 500 && loin[1] < 0.85 * loin[0] && loin[3] < 0.85 * loin[2], "l'aide mène dans les roches, ou n'aide pas");
         VOIR(total[1] * 3 <= total[0] && total[1] <= total[2], "éviter : %d au lieu de %d (%d tout droit)", total[1], total[0], total[2]);
     }
     remettre();
@@ -1100,7 +1134,7 @@ static void essai_table(void) {
 }
 // Construit sans le suivi : verrou, tirs et ralenti, mais jamais la main sur le stick
 static void essai_sans_suivre(void) {
-    g_suivre = 0;
+    g_suivre = SANS;
     const int genres[] = {F_VOL_ARWING, F_VOL_SOUSMARIN, F_VOL_LANDMASTER};
     for (int i = 0; i < 18; i++) {
         scene(1200);
@@ -1120,7 +1154,55 @@ static void essai_sans_suivre(void) {
         }
         VOIR(pris > 20, "sans suivi (%d), le verrou tient : %d", i, pris);
     }
-    g_suivre = 1, g_genre = F_VOL_ARWING;
+    g_suivre = SEUL, g_genre = F_VOL_ARWING;
+}
+// Construit pour aider : le stick change seulement quand le joueur pousse vers la cible verrouillée, et que la voie est libre
+static float ajoute(void) {   // ce que le vaisseau va lire, moins ce que le joueur pousse
+    const float *a = &EC(g_entree_o + 0x118, float), *b = &EC(g_entree_o + 0x120, float);
+    return sqrtf((b[0] / 60 - a[0]) * (b[0] / 60 - a[0]) + (b[1] / 60 - a[1]) * (b[1] / 60 - a[1]));
+}
+static void essai_aide(void) {
+    g_suivre = AIDE;
+    const int genres[] = {F_VOL_ARWING, F_VOL_SOUSMARIN, F_VOL_LANDMASTER};
+    enum { VERS, REPOS, AILLEURS, ROCHE, INTERIEUR, ZERO, OUVERT, CAS };
+    static const char *const noms[] = {"vers elle", "au repos", "ailleurs", "une roche devant elle", "vue intérieure", "force 0", "sans verrou"};
+    for (int i = 0; i < 3 * CAS * 2; i++) {
+        const int cas = i / 3 % CAS, cote = i < 3 * CAS ? 1 : -1, tourelle = genres[i % 3] == F_VOL_LANDMASTER;
+        scene(genres[i % 3] == F_VOL_ARWING ? 1200 : 400);
+        g_genre = genres[i % 3];
+        if (cas == ZERO) regler(R_SUIVI, 0);
+        if (cas == INTERIEUR) EC(g_etat_o + 0x7c, int32_t) = 1;
+        uint8_t *a = motif(v3(5000, 900.0f * (float)cote, 60), 1, 1);   // à gauche si cote vaut 1
+        const uint64_t b = cas == OUVERT ? 0 : B(SAR_PAD_ZL);
+        passer(300, (Mains){.boutons = b});
+        VOIR(cas == OUVERT || rec_vise() == fiche(a), "aide (%s) : pas de cible", noms[cas]);
+        if (cas == ROCHE) {   // posée devant lui, sur la ligne
+            const V3 s = g_pose[g_ent_vaisseau].p;
+            const Pose *p = &g_pose[entite_n(EC(fiche(a) + 8, uint64_t))];
+            un_rocher(plus(s, fois(moins(p->p, s), 0.22f)), 90, v3(0, 0, 0));
+            passer(200, (Mains){.boutons = b});
+        }
+        float plus_ = 0;
+        for (int t = 0; t < 14; t++) {
+            passer(34, (Mains){.boutons = b, .lx = cas == REPOS ? 0 : cas == AILLEURS ? 16000 * cote : -16000 * cote});
+            plus_ = fmaxf(plus_, ajoute());
+        }
+        if (cas == VERS) VOIR(plus_ > 0.1f, "aide, véhicule %d, %s : le stick ne change pas (%f)", i % 3, noms[cas], plus_);
+        else if (cas != ROCHE || !tourelle) VOIR(plus_ < 0.001f, "aide, véhicule %d, %s : le stick change de %f", i % 3, noms[cas], plus_);
+        if (cas == INTERIEUR) EC(g_etat_o + 0x7c, int32_t) = 0;
+    }
+    // Le bouton relâché, ou la vue qui change : le stick redevient le sien, tout de suite ou presque
+    for (int i = 0; i < 2; i++) {
+        scene(1200), g_genre = F_VOL_ARWING;
+        motif(v3(5000, 900, 60), 1, 1);
+        passer(300, (Mains){.boutons = B(SAR_PAD_ZL)}), passer(120, (Mains){.boutons = B(SAR_PAD_ZL), .lx = -16000});
+        VOIR(ajoute() > 0.05f, "aide : %f avant de relâcher", ajoute());
+        if (i) EC(g_etat_o + 0x7c, int32_t) = 1;
+        passer(i ? 40 : 150, (Mains){.boutons = i ? B(SAR_PAD_ZL) : 0, .lx = -16000});
+        VOIR(ajoute() < 0.001f, "aide, %s : encore %f", i ? "vue intérieure" : "relâché", ajoute());
+        EC(g_etat_o + 0x7c, int32_t) = 0;
+    }
+    g_suivre = SEUL, g_genre = F_VOL_ARWING;
 }
 // Un choc, le journal ouvert : ce qui est autour est dit, sans tirer de rayon avant que la physique ait fini
 static void essai_choc(void) {
@@ -1625,20 +1707,14 @@ int main(int n, char **v) {
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vise_sure && g_ralenti_sur, "chargé : %d %d", g_vise_sure, g_ralenti_sur);
     VOIR(!reglage(R_VERROU) && !reglage(R_RALENTI), "éteints au départ");
 
-    essai_eteint();
-    essai_verrou();
-    essai_vue();
-    essai_canyon();
-    essai_champ();
-    essai_obstacles();
-    essai_table();
-    essai_choc(), essai_sans_suivre(), essai_automatique();
-    essai_tirs();
-    essai_boss();
-    essai_ralenti();
-    essai_marque();
-    essai_relectures();
-    essai_bruit();
+    const int partie = n > 2 ? atoi(v[2]) : 0;   // 0 : tout ; de 1 à 4 : un quart, pour les lancer ensemble
+    if (!partie || partie == 1) essai_eteint(), essai_verrou(), essai_vue(), essai_champ(), essai_table(), essai_choc();
+    if (!partie || partie == 2) essai_canyon();
+    if (!partie || partie == 3) essai_obstacles(), essai_sans_suivre(), essai_aide(), essai_automatique(), essai_tirs(), essai_boss(), essai_ralenti(), essai_marque(), essai_relectures(), essai_bruit();
+    if (!partie || partie == 4) {   // comme il est construit : ce qui ne tient pas au suivi doit tenir aussi
+        g_suivre = AIDE;
+        essai_verrou(), essai_tirs(), essai_boss(), essai_ralenti(), essai_marque(), essai_relectures(), essai_bruit();
+    }
     (void)g_mots_tires;
     printf("greffon : %d vérifications, %d ratées\n", g_faits, g_rates);
     return g_rates != 0;
