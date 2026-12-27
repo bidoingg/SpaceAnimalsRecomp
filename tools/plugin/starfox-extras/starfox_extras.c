@@ -4,6 +4,7 @@
 //   - tir rapide sur un bouton au choix ;
 //   - propulsion, frein, demi-tour et looping sur le stick droit ;
 //   - courbe du stick gauche ;
+//   - icônes des boutons d'après la manette : PlayStation, Xbox ou Switch (icones.h) ;
 //   - chronomètre de mission, cinématiques sans bandes noires, menu des développeurs.
 //
 //   gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -I recomp/runtime
@@ -15,6 +16,7 @@
 // le début de chaque fonction est comparé avant tout remplacement, et un écart retire la seule option concernée.
 //
 // RECOMP_EXTRAS_LOG=1 : position du réticule, coups au but et ennemis abattus dans le journal (essais).
+#include "icones.h"
 #include "plugin/sar_hud.h"
 #include "plugin/sar_ui.h"
 
@@ -34,6 +36,7 @@ static int g_trace;
 enum {
     R_MARQUEUR, R_STYLE, R_TAILLE, R_ABATTU, R_VOLUME, R_SECOUSSE,       // coups au but
     R_TIR, R_CADENCE, R_STICK_DROIT, R_COURBE,                         // commandes
+    R_ICONES,                                                          // icônes des boutons
     R_CHRONO, R_BANDES, R_DEV,                                         // jeu
     R_NB
 };
@@ -43,6 +46,7 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_VOLUME] = {"sound_volume", 60, 100},    [R_SECOUSSE] = {"controller_kick", 2, 3},
     [R_TIR] = {"rapid_fire", 1, 7},            [R_CADENCE] = {"rapid_fire_rate", 2, 2},
     [R_STICK_DROIT] = {"right_stick_moves", 1, 1}, [R_COURBE] = {"left_stick_curve", 0, 3},
+    [R_ICONES] = {"button_icons", 0, 3},
     [R_CHRONO] = {"mission_timer", 0, 1},      [R_BANDES] = {"cutscene_bars", 1, 1},
     [R_DEV] = {"developer_menu", 0, 1},
 };
@@ -251,7 +255,8 @@ static void dessiner(const SarHudCanvas *c, void *user) {
 enum {
     F_COUP, F_RETICULE, F_TOUCHES, F_DEV_1, F_DEV_2,                               // gestionnaires remplacés
     F_POSITION, F_JOUEUR, F_PROPRIETAIRE, F_LOCAL, F_TEMPS, F_ECRAN,               // fonctions du moteur appelées
-    F_PROPRIETE, F_COMPOSANT, F_ENTITE, F_NB
+    F_PROPRIETE, F_COMPOSANT, F_ENTITE, F_NB_APPELS,
+    F_GLYPHE = F_NB_APPELS, F_NB                                                   // code lu, dont dépendent des décalages
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -268,6 +273,7 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_PROPRIETE] = {0xb7373c0, {0xd503237f, 0xd10203ff, 0xa9047bfd, 0xa9055ff8}}, // propriété d'un composant
     [F_COMPOSANT] = {0xb700350, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}}, // référence -> composant
     [F_ENTITE] = {0xb6ffce0, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xa90467fa}},    // référence -> entité
+    [F_GLYPHE] = {0xb7bdfe0, {0xd503237f, 0xd101c3ff, 0xa9037bfd, 0xf90023f7}},    // nom d'un bouton -> son caractère
 };
 // Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
 enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA };
@@ -486,6 +492,168 @@ static void condition_dev(SarCpu *c) {
     out[0] = 1, out[1] = 0, out[2] = 3;
 }
 
+// ------------------------------------------------------------------------------------------------- les icônes des boutons
+
+// Le jeu écrit ses boutons dans les textes par leur nom (« k_key_pad_a »), que game_control.glyphs relie à une image. Ici,
+// chaque nom est relié à l'image du bouton que le joueur a sous le doigt, d'après sa manette et ses réglages (recomp.ini,
+// pad_…). Décalages du moteur (build a7730d0f) : le contexte du fil, où +0xa18 mène aux textes ; +0x80 y est le fichier
+// chargé, une table de pointeurs (+0x60) et leur nombre (+0x68). Une entrée : son nom (nom_glyphe), puis une image par
+// plateforme : +0x28 par défaut, la seule que le jeu remplisse et regarde ; +0x60, celle de la PS3, garde ici celle
+// d'origine : les polices, qui prennent toutes les images des entrées, la connaissent ainsi toujours.
+enum { G_FENTE = 0xf0e24c8, G_TEXTES = 0xa18, G_FICHIER = 0x80, G_TABLE = 0x60, G_NOMBRE = 0x68, G_IMAGE = 0x28, G_ORIGINE = 0x60 };
+static uint64_t g_lire_fente;   // nn::os::GetTlsValue
+
+static const struct { const char *nom; uint8_t bouton; } kNoms[] = {
+    {"pad_button_a", SAR_PAD_A}, {"k_key_pad_a", SAR_PAD_A}, {"pad_button_b", SAR_PAD_B}, {"k_key_pad_b", SAR_PAD_B},
+    {"pad_button_x", SAR_PAD_X}, {"k_key_pad_x", SAR_PAD_X}, {"action_boost", SAR_PAD_X},
+    {"pad_button_y", SAR_PAD_Y}, {"k_key_pad_y", SAR_PAD_Y}, {"action_fire_bomb", SAR_PAD_Y},
+    {"pad_button_lb", SAR_PAD_L}, {"k_key_pad_l", SAR_PAD_L}, {"pad_button_rb", SAR_PAD_R}, {"k_key_pad_r", SAR_PAD_R},
+    {"pad_button_lt", SAR_PAD_ZL}, {"k_key_pad_zl", SAR_PAD_ZL}, {"pad_button_rt", SAR_PAD_ZR}, {"k_key_pad_zr", SAR_PAD_ZR},
+    {"pad_button_plus", SAR_PAD_PLUS}, {"k_key_pad_plus", SAR_PAD_PLUS},
+    {"pad_button_minus", SAR_PAD_MINUS}, {"k_key_pad_minus", SAR_PAD_MINUS},
+    {"pad_button_ls", SAR_PAD_STICK_L}, {"k_key_pad_ls", SAR_PAD_STICK_L}, {"k_key_pad_left_stick_button", SAR_PAD_STICK_L},
+    {"pad_button_rs", SAR_PAD_STICK_R}, {"k_key_pad_rs", SAR_PAD_STICK_R}, {"k_key_pad_right_stick_button", SAR_PAD_STICK_R},
+    {"pad_button_up", SAR_PAD_UP}, {"k_key_pad_up", SAR_PAD_UP}, {"procon_k_key_pad_up", SAR_PAD_UP},
+    {"pad_button_down", SAR_PAD_DOWN}, {"k_key_pad_down", SAR_PAD_DOWN}, {"procon_k_key_pad_down", SAR_PAD_DOWN},
+    {"pad_button_left", SAR_PAD_LEFT}, {"k_key_pad_left", SAR_PAD_LEFT}, {"procon_k_key_pad_left", SAR_PAD_LEFT},
+    {"pad_button_right", SAR_PAD_RIGHT}, {"k_key_pad_right", SAR_PAD_RIGHT}, {"procon_k_key_pad_right", SAR_PAD_RIGHT},
+};
+
+enum { M_SWITCH, M_PS4, M_PS5, M_XBOX };   // les marques d'icônes
+
+// L'entrée dont l'image montre l'endroit `place` (SAR_HUD_IN_*) d'une manette de cette marque ; NULL : aucune
+static const char *image_de(int marque, int place) {
+    // Switch, PlayStation, Xbox : le nom d'une entrée du jeu, ou une image d'icones.h
+    static const struct { const char *nintendo; int ps; const char *lettre; int xbox; } places[] = {
+        [SAR_HUD_IN_SOUTH] = {"pad_button_b", I_CROIX, "pad_button_a", -1},
+        [SAR_HUD_IN_EAST] = {"pad_button_a", I_ROND, "pad_button_b", -1},
+        [SAR_HUD_IN_WEST] = {"pad_button_y", I_CARRE, "pad_button_x", -1},
+        [SAR_HUD_IN_NORTH] = {"pad_button_x", I_TRIANGLE, "pad_button_y", -1},
+        [SAR_HUD_IN_LSHOULDER] = {"pad_button_lb", I_L1, NULL, I_LB},
+        [SAR_HUD_IN_RSHOULDER] = {"pad_button_rb", I_R1, NULL, I_RB},
+        [SAR_HUD_IN_LTRIGGER] = {"pad_button_lt", I_L2, NULL, I_LT},
+        [SAR_HUD_IN_RTRIGGER] = {"pad_button_rt", I_R2, NULL, I_RT},
+        [SAR_HUD_IN_START] = {"pad_button_plus", I_OPTIONS, NULL, I_OPTIONS},
+        [SAR_HUD_IN_BACK] = {"pad_button_minus", I_CREATE, NULL, I_VIEW},
+    };
+    switch (place) {   // les mêmes sur toutes les manettes ; la croix d'une seule pièce
+    case SAR_HUD_IN_LSTICK: return "pad_button_ls";
+    case SAR_HUD_IN_RSTICK: return "pad_button_rs";
+    case SAR_HUD_IN_UP: return "procon_k_key_pad_up";
+    case SAR_HUD_IN_DOWN: return "procon_k_key_pad_down";
+    case SAR_HUD_IN_LEFT: return "procon_k_key_pad_left";
+    case SAR_HUD_IN_RIGHT: return "procon_k_key_pad_right";
+    case SAR_HUD_IN_TOUCHPAD: return marque == M_PS4 || marque == M_PS5 ? kIcones[I_PAVE].entree : NULL;
+    }
+    if (place < 0 || place >= (int)(sizeof places / sizeof *places) || !places[place].nintendo) return NULL;
+    if (marque == M_SWITCH) return places[place].nintendo;
+    if (marque == M_XBOX) return places[place].lettre ? places[place].lettre : kIcones[places[place].xbox].entree;
+    return kIcones[marque == M_PS4 && place == SAR_HUD_IN_BACK ? I_SHARE : places[place].ps].entree;
+}
+
+// Les icônes à montrer : la marque, et la place de chaque bouton de la Switch. Sans manette branchée, la dernière reste.
+static int marque_voulue(SarHudController *m) {
+    static int derniere = SAR_HUD_PAD_NONE;
+    m->size = sizeof *m;
+    if (!hud->controller(m)) return M_SWITCH;
+    if (m->kind == SAR_HUD_PAD_NONE) m->kind = derniere;
+    derniere = m->kind;
+    const int ps4 = m->kind == SAR_HUD_PAD_PS4 || m->kind == SAR_HUD_PAD_PS3;
+    switch (reglage(R_ICONES)) {
+    case 1: break;                             // celles de la Switch, comme le jeu les a faites
+    case 2: return ps4 ? M_PS4 : M_PS5;
+    case 3: return M_XBOX;
+    default:
+        if (ps4) return M_PS4;
+        if (m->kind == SAR_HUD_PAD_PS5) return M_PS5;
+        if (m->kind == SAR_HUD_PAD_XBOX || m->kind == SAR_HUD_PAD_OTHER) return M_XBOX;
+        if (m->kind == SAR_HUD_PAD_NINTENDO) return M_SWITCH;   // selon les réglages : un bouton peut en faire un autre
+    }
+    memset(m->input, 0, sizeof m->input);
+    return M_SWITCH;
+}
+
+static const char *nom_glyphe(uint64_t e) {   // un nom court est dans l'entrée même
+    if (!(*(const uint8_t *)sar_guest_ptr(e + 0xb) & 0x60)) return sar_guest_ptr(e + 0xc);
+    const uint64_t s = lire64(e + 0x10);
+    return s ? sar_guest_ptr(s) : "";
+}
+static uint64_t entree_glyphe(uint64_t table, int n, const char *nom) {
+    for (int i = 0; i < n; i++) {
+        const uint64_t e = lire64(table + 8 * (uint64_t)i);
+        if (e && !strcmp(nom_glyphe(e), nom)) return e;
+    }
+    return 0;
+}
+static uint64_t image_d_origine(uint64_t e) {
+    const uint64_t o = e ? lire64(e + G_ORIGINE) : 0;
+    return o ? o : e ? lire64(e + G_IMAGE) : 0;
+}
+
+// Relie chaque nom à son image ; rend le nombre de noms absents du fichier.
+static int poser_icones(uint64_t table, int n, int marque, const SarHudController *m) {
+    int absents = 0;
+    for (size_t k = 0; k < sizeof kNoms / sizeof *kNoms; k++) {
+        const uint64_t e = entree_glyphe(table, n, kNoms[k].nom), origine = image_d_origine(e);
+        if (!origine) {
+            absents++;
+            continue;
+        }
+        const char *source = image_de(marque, m->input[kNoms[k].bouton]);
+        const uint64_t image = source ? image_d_origine(entree_glyphe(table, n, source)) : origine;
+        *(uint64_t *)sar_guest_ptr(e + G_ORIGINE) = origine;
+        *(uint64_t *)sar_guest_ptr(e + G_IMAGE) = image ? image : origine;
+    }
+    return absents;
+}
+
+// Chaque image présentée, sur le fil du jeu qui présente : presque toujours, rien n'a changé.
+static void sur_image(SarCpu *c, uint64_t image, void *user) {
+    (void)user;
+    static uint64_t textes, essai;
+    if (!textes) {
+        if (image < essai) return;
+        essai = image + 30;
+        const uint64_t fente = *(const uint32_t *)sar_guest_ptr(g_main + G_FENTE);
+        const uint64_t contexte = fente ? api->call(c, g_lire_fente, 1, fente) : 0;
+        textes = contexte ? lire64(contexte + G_TEXTES) : 0;
+        if (!textes) return;
+    }
+    static struct { uint64_t fichier, table; int n, marque; uint8_t place[16]; } pose;   // ce qui est relié
+    SarHudController m;
+    const int marque = marque_voulue(&m);
+    const uint64_t fichier = lire64(textes + G_FICHIER);
+    if (!fichier) return;
+    const uint64_t table = lire64(fichier + G_TABLE);
+    const int n = *(const int32_t *)sar_guest_ptr(fichier + G_NOMBRE);
+    if (!table || n <= 0 || n > 4096) return;
+    if (pose.fichier == fichier && pose.table == table && pose.n == n && pose.marque == marque && !memcmp(pose.place, m.input, 16)) return;
+    if (image < essai) return;
+    const int absents = poser_icones(table, n, marque, &m);
+    if (absents) essai = image + 30;   // le fichier finit de se charger ? réessayé, puis laissé
+    static int essais;
+    if (absents && pose.fichier != fichier && ++essais < 20) return;
+    static const char *const noms[] = {"Nintendo Switch", "PlayStation 4", "PlayStation 5", "Xbox"};
+    api->log("button icons: %s (controller %d), %d names, %d missing", noms[marque], m.kind, (int)(sizeof kNoms / sizeof *kNoms) - absents, absents);
+    pose.fichier = fichier, pose.table = table, pose.n = n, pose.marque = marque, essais = 0;
+    memcpy(pose.place, m.input, 16);
+}
+
+// Au démarrage : donne au runtime les images dessinées (icones.h) à la place de celles que le jeu ne montre pas.
+static int preparer_icones(void) {
+    if (!SAR_HUD_HAS(hud, controller) || !SAR_HUD_HAS(hud, game_file)) return 0;
+    for (int i = 0; i < I_NB; i++) {
+        char chemin[128];
+        snprintf(chemin, sizeof chemin, "data/game/ui/custom_glyphs/button_prompts/button_prompt_switch_%s.png.0.nvn_gen2.raw", kIcones[i].image);
+        size_t n;
+        uint8_t *o = icone_fichier(i, &n);
+        const int fait = o && hud->game_file(chemin, o, n);
+        free(o);
+        if (!fait) return 0;
+    }
+    return 1;
+}
+
 // ---------------------------------------------------------------------------------------------------------- la manette
 
 #define B(b) (1ull << (b))
@@ -691,6 +859,11 @@ static void options(const SarUiBuilder *b, void *user) {
     static const char *const courbes[] = {"As in the game", "Precise", "Linear", "Lively"};
     choix(b, R_COURBE, "Left stick curve", "Precise: finer aim near the center. Linear: even all the way. Lively: turns harder with less movement. All reach full speed at the edge.", courbes);
 
+    b->section(b, "Buttons on screen");
+    static const char *const icones[] = {"Match my controller", "Nintendo Switch", "PlayStation", "Xbox"};
+    choix(b, R_ICONES, "Button icons", "Match my controller: the button you really press, as your controller shows it, also after you remap it. "
+          "Pick a brand if yours is taken for another. A text already on screen may keep its old icon until it is shown again.", icones);
+
     b->section(b, "The game");
     bascule(b, R_CHRONO, "Mission timer", "Shows the time spent in the mission. Takes effect the next time the game starts.");
     bascule(b, R_BANDES, "Black bars in cutscenes", "Off: the cutscenes fill the height of the screen.");
@@ -733,6 +906,7 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     if (g_souris && !a->override_symbol("_ZN2nn3hid13GetJcmsStatesEPNS0_9JcmsStateEiRKNS0_10JcmsHandleE", sur_souris))
         a->log("the mouse can't be watched: rapid fire and the right stick's moves work all the time");
 
+    int icones = 0;
     hud = sar_hud_get(a);
     if (hud) {
         g_son_coup[0] = son_coup(1.0f), g_son_coup[1] = son_coup(1.06f), g_son_coup[2] = son_coup(0.95f);
@@ -741,20 +915,23 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
         hud->cutscene_bars(reglage(R_BANDES));
         if (reglage(R_CHRONO) && !hud->engine_variable("eclipse.hud_show_mission_timer", "true"))
             a->log("the mission timer could not be set");
+        icones = preparer_icones();
     } else {
         a->log("no \"hud\" extension: no hit marker, sound or kick, no timer or cutscene option");
     }
 
     int moteur_sur = 1;
-    for (int f = F_POSITION; f < F_NB; f++) moteur_sur &= intacte(f);
+    for (int f = F_POSITION; f < F_NB_APPELS; f++) moteur_sur &= intacte(f);
     const int coups = intacte(F_COUP) && a->override_address(fonction(F_COUP), sur_coup);
     const int reticule = moteur_sur && intacte(F_RETICULE) && a->override_address(fonction(F_RETICULE), sur_reticule);
     const int touches = moteur_sur && intacte(F_TOUCHES) && a->override_address(fonction(F_TOUCHES), sur_touches);
     const int dev = intacte(F_DEV_1) && intacte(F_DEV_2) && a->override_address(fonction(F_DEV_1), condition_dev) &&
                     a->override_address(fonction(F_DEV_2), condition_dev);
+    g_lire_fente = a->guest_symbol("_ZN2nn2os11GetTlsValueENS0_7TlsSlotE");
+    icones = icones && g_lire_fente && intacte(F_GLYPHE) && a->on_guest_frame(sur_image, NULL);
     if (reticule) a->input_filter(filtre, NULL);   // sans le réticule, rien ne dit si le joueur pilote
-    a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s", coups, reticule, touches,
-           dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off");
+    a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s, button icons %d", coups,
+           reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones);
     return 0;
 }
 

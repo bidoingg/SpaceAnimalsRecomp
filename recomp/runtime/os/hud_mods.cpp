@@ -9,6 +9,7 @@
 #include "menu.h"
 #include "menu_ui.h"
 #include "plugin/sar_hud.h"
+#include "settings.h"
 #include "ui_hote.h"
 
 #include <algorithm>
@@ -190,6 +191,48 @@ int engine_variable_g(const char* nom, const char* valeur) {
     return 1;
 }
 
+std::mutex g_fic_mx;
+bool g_fic_fermes = false;
+struct Fichier {
+    int de;   // le greffon qui le remplace
+    data_zip::Entree e;
+};
+std::vector<Fichier> g_fic;
+constexpr size_t kFichiersMax = 64u << 20;   // octets, tous greffons réunis : gardés en mémoire toute la partie
+template <int I>
+int game_file_g(const char* chemin, const void* octets, size_t n) {
+    if (!chemin || !*chemin || *chemin == '/' || strnlen(chemin, 1024) > 1023 || !octets || !n || n > kFichiersMax) return 0;
+    std::lock_guard<std::mutex> lk(g_fic_mx);
+    if (g_fic_fermes) return 0;
+    size_t total = n;
+    Fichier* f = nullptr;
+    for (Fichier& x : g_fic) {
+        if (x.de == I && x.e.chemin == chemin) f = &x;
+        else total += x.e.octets.size();
+    }
+    if (total > kFichiersMax) return 0;
+    if (!f) f = &g_fic.emplace_back(Fichier{I, {chemin, {}, plugin_mod(I)}});
+    f->e.octets.assign((const uint8_t*)octets, (const uint8_t*)octets + n);
+    return 1;
+}
+
+// ---------------------------------------------------------------- manette
+std::atomic<int> g_manette{SAR_HUD_PAD_NONE};
+// la place d'un bouton de la Switch dans Settings::pad (ordre K_A…), pour chaque SAR_PAD_*
+constexpr uint8_t kRang[16] = {Settings::K_A, Settings::K_B, Settings::K_X, Settings::K_Y, Settings::K_LSTICK, Settings::K_RSTICK,
+                               Settings::K_L, Settings::K_R, Settings::K_ZL, Settings::K_ZR, Settings::K_PLUS, Settings::K_MINUS,
+                               Settings::K_LEFT, Settings::K_UP, Settings::K_RIGHT, Settings::K_DOWN};
+static_assert((int)SAR_HUD_IN_SOUTH == Settings::P_SUD && (int)SAR_HUD_IN_BACK == Settings::P_BACK &&
+              (int)SAR_HUD_IN_LSTICK == Settings::P_STICK_G && (int)SAR_HUD_IN_LSHOULDER == Settings::P_EPAULE_G &&
+              (int)SAR_HUD_IN_UP == Settings::P_HAUT && (int)SAR_HUD_IN_RIGHT == Settings::P_DROITE &&
+              (int)SAR_HUD_IN_TOUCHPAD == Settings::P_PAVE && (int)SAR_HUD_IN_RTRIGGER == Settings::P_GACHETTE_D);
+int controller(SarHudController* c) {
+    if (!c || c->size != sizeof *c) return 0;
+    c->kind = g_manette.load(std::memory_order_relaxed);
+    for (int b = 0; b < 16; b++) c->input[b] = settings().pad[kRang[b]];
+    return 1;
+}
+
 // ---------------------------------------------------------------- tables
 template <int I>
 SarHudApi table() {
@@ -203,6 +246,8 @@ SarHudApi table() {
     a.sound_play = sound_play;
     a.cutscene_bars = cutscene_bars_g<I>;
     a.engine_variable = engine_variable_g<I>;
+    a.game_file = game_file_g<I>;
+    a.controller = controller;
     return a;
 }
 template <size_t... I>
@@ -305,6 +350,10 @@ void oublier(int g) {
         std::lock_guard<std::mutex> lk(g_var_mx);
         g_var.erase(std::remove_if(g_var.begin(), g_var.end(), [&](const Variable& v) { return v.de == g; }), g_var.end());
     }
+    {
+        std::lock_guard<std::mutex> lk(g_fic_mx);
+        g_fic.erase(std::remove_if(g_fic.begin(), g_fic.end(), [&](const Fichier& f) { return f.de == g; }), g_fic.end());
+    }
     std::lock_guard<std::mutex> lk(g_son_mx);
     for (Voix& v : g_voix)
         if (v.son && g_sons[(size_t)v.son - 1].de == g) v = {};
@@ -319,6 +368,21 @@ std::vector<std::pair<std::string, std::string>> variables_moteur() {
         r.erase(std::remove_if(r.begin(), r.end(), [&](const auto& a) { return a.first == v.nom; }), r.end());
         r.push_back({v.nom, v.valeur});
     }
+    return r;
+}
+std::vector<data_zip::Entree> fichiers_du_jeu() {
+    std::lock_guard<std::mutex> lk(g_fic_mx);
+    g_fic_fermes = true;
+    std::vector<data_zip::Entree> r;   // deux greffons, un même fichier : le dernier chargé l'emporte
+    for (Fichier& f : g_fic) {
+        const auto deja = std::find_if(r.begin(), r.end(), [&](const auto& e) { return e.chemin == f.e.chemin; });
+        if (deja != r.end()) {
+            logf("mod", "%s: replaced by %s, then by %s: the second one is used", f.e.chemin.c_str(), deja->mod.c_str(), f.e.mod.c_str());
+            r.erase(deja);
+        }
+        r.push_back(std::move(f.e));
+    }
+    g_fic.clear();
     return r;
 }
 bool bandes_coupees() { return g_bandes_coupees.load(std::memory_order_relaxed) != 0; }
@@ -397,6 +461,8 @@ void secousse(float* basse, float* haute) {
     *basse = std::max(*basse, g_sec[0]);
     *haute = std::max(*haute, g_sec[1]);
 }
+
+void manette(int sorte) { g_manette.store(sorte, std::memory_order_relaxed); }
 
 void mixer(float* s, uint32_t n, uint32_t ch) {
     std::lock_guard<std::mutex> lk(g_son_mx);

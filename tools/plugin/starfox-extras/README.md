@@ -13,6 +13,7 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
 | Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
+| Button icons | The buttons named in the game's texts look like those of the controller you hold: PlayStation, Xbox or Nintendo Switch, with your remapping. Or always one of the three | match my controller |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
 | Developers' hidden menu | The Eclipse Debug menu: press minus on the main menu (mission select, unlocks) or in the pause menu (cheats). It writes to your save: copy your save folder first | off |
@@ -45,6 +46,11 @@ The game's scripts are called through pointers, so `override_address` sees them 
   reticle is on screen. It also reads there whether the player is flying, with the game's own conditions: outside
   flight (menus, pause, loading, cutscenes) the controller is left alone.
 - the HUD's hit counter reads `enemies_killed`: when it goes up, an enemy went down.
+
+The button icons: the game only comes with those of the Switch. The mod draws the others itself when it starts (`icones.h`;
+nothing comes from the game or from another maker's files), hands them to the game in place of pictures it never shows
+on a PC (the buttons of a Nintendo 64 controller and of a single Joy-Con), then changes which picture each button name
+leads to when the controller or its mapping changes. The settings pages that show a whole Switch controller stay as they are.
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
 option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills and the reticle's position to the log.

@@ -26,6 +26,7 @@
 #include "hud_mods.h"
 #include "menu.h"
 #include "plugin.h"
+#include "plugin/sar_hud.h"
 #include "settings.h"
 
 #ifdef _WIN32
@@ -125,6 +126,7 @@ struct Pad {
 };
 bool g_sdl = false;
 std::vector<Pad> g_pads;
+sdl::JoystickID g_en_main = 0;   // la dernière manette dont le joueur s'est servi (0 : aucune encore)
 
 #ifdef _WIN32
 std::string utf8(const std::wstring& w) {
@@ -292,6 +294,47 @@ void suivre_pads() {
              vib ? "yes" : "no");
         g_pads.push_back(p);
     }
+}
+
+// RECOMP_PAD_KIND="ps5" ou "0:xbox,45:ps5" (essai) : la sorte de manette dite aux mods, sans en avoir une ; les instants
+// sont en secondes depuis la première lecture des entrées, comme ceux de RECOMP_KEY_SCRIPT. -1 : la vraie.
+int sorte_imposee(uint64_t ms) {
+    static const std::vector<std::pair<uint64_t, int>> v = [] {
+        static const char* const noms[] = {"none", "other", "xbox", "ps3", "ps4", "ps5", "nintendo"};   // SAR_HUD_PAD_*
+        std::vector<std::pair<uint64_t, int>> r;
+        const char* s = getenv("RECOMP_PAD_KIND");
+        const std::string tout = s ? s : "";
+        for (size_t p = 0, fin; p < tout.size(); p = fin + 1) {
+            fin = std::min(tout.find(',', p), tout.size());
+            const std::string un = tout.substr(p, fin - p);
+            const size_t deux = un.find(':');   // absent : npos + 1 = 0, tout est le nom, et l'instant 0
+            for (int i = 0; i < (int)(sizeof noms / sizeof *noms); i++)
+                if (un.substr(deux + 1) == noms[i]) r.push_back({deux == std::string::npos ? 0 : (uint64_t)(atof(un.c_str()) * 1000.0), i});
+        }
+        if (s) HLOG("input", "RECOMP_PAD_KIND: %zu change(s)", r.size());
+        return r;
+    }();
+    int sorte = -1;
+    for (const auto& [t, k] : v)
+        if (t <= ms) sorte = k;
+    return sorte;
+}
+
+// Pour les mods (hud_mods.h) : la sorte de la dernière manette utilisée, ou de la première branchée tant qu'aucune n'a servi
+int sorte_de_manette(bool xinput) {
+    if (!g_sdl) return xinput ? SAR_HUD_PAD_XBOX : SAR_HUD_PAD_NONE;
+    if (g_pads.empty()) return SAR_HUD_PAD_NONE;
+    const Pad* p = &g_pads[0];
+    for (const Pad& x : g_pads)
+        if (x.id == g_en_main) p = &x;
+    switch (p->type) {   // SDL_GamepadType, voir sdl::kTypes
+    case 2: case 3: return SAR_HUD_PAD_XBOX;
+    case 4: return SAR_HUD_PAD_PS3;
+    case 5: return SAR_HUD_PAD_PS4;
+    case 6: return SAR_HUD_PAD_PS5;
+    case sdl::TYPE_SWITCH_PRO: case 8: case 9: case 10: case 11: return SAR_HUD_PAD_NINTENDO;
+    }
+    return SAR_HUD_PAD_OTHER;
 }
 
 void init() {
@@ -649,8 +692,10 @@ HostPad host_poll_input() {
             // chaque bouton de la Switch : l'entrée choisie (settings().pad ; par défaut, la disposition par position)
             for (int i = 0; i < Settings::PAD_NB; i++)
                 if (entree_sdl(pd.g, settings().pad[i])) p.buttons |= kBoutons[i];
+            uint32_t siennes = 0;
             for (int e = Settings::P_SUD; e < Settings::P_NB; e++)
-                if (entree_sdl(pd.g, e)) brut |= 1u << e;
+                if (entree_sdl(pd.g, e)) siennes |= 1u << e;
+            brut |= siennes;
             // SDL : y positif vers le bas ; Switch : vers le haut
             auto ax = [&](int a, bool inv, int32_t dz) {
                 int32_t v = sdl::GetGamepadAxis(pd.g, a);
@@ -664,6 +709,9 @@ HostPad host_poll_input() {
             brut_lx = mix(brut_lx, ax(sdl::LEFTX, false, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE));
             brut_ly = mix(brut_ly, ax(sdl::LEFTY, true, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE));
             brut_ry = mix(brut_ry, ax(sdl::RIGHTY, true, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE));
+            // un bouton, ou un stick à mi-course (pas celui d'une manette posée qui dérive)
+            auto penche = [&](int a) { return std::abs((int)sdl::GetGamepadAxis(pd.g, a)) > STICK_MAX / 2; };
+            if (siennes || penche(sdl::LEFTX) || penche(sdl::LEFTY) || penche(sdl::RIGHTX) || penche(sdl::RIGHTY)) g_en_main = pd.id;
         }
     }
     appliquer_vibrations(lire && !menu::ouvert());   // pas de vibrations pendant que le menu en jeu est ouvert
@@ -700,6 +748,8 @@ HostPad host_poll_input() {
     static const uint64_t t_first = GetTickCount64();
     bool pressing = autopress || (press_until >= 0 && GetTickCount64() - t_first < (uint64_t)press_until * 1000);
     const uint64_t ms = GetTickCount64() - t_first;
+    const int imposee = sorte_imposee(ms);
+    hud::manette(imposee >= 0 ? imposee : sorte_de_manette(p.xinput));
     // partie en ligne d'un greffon (plugin.cpp, session_lock) : ni script, ni enregistrement, ni appui automatique
     const bool session = plugin_session_verrouillee();
     if (!session) input_record(ms, p.buttons | stick_dirs(p.lx, p.ly, BTN_LS_LEFT) | stick_dirs(p.rx, p.ry, BTN_RS_LEFT));

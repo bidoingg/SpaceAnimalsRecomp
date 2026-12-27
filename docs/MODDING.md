@@ -89,8 +89,9 @@ rebuild.
 
 Better to know before you start:
 
-- **Asset replacement** (textures, models, music, the game's text files): there is no layer for it, and nothing in
-  the runtime redirects the game's files for a mod.
+- **Asset replacement** (textures, models, music, the game's text files): a plugin can hand the game other bytes for a
+  file of its archive ([`game_file`](#drawing-rumble-and-sound-over-the-game-the-hud-extension)), in the game's own
+  formats. There is no tool to make such files, and no folder of loose files the runtime would pick up.
 - **Pictures over gameplay**: a plugin can draw simple shapes and text over the game
   ([the "hud" extension](#drawing-rumble-and-sound-over-the-game-the-hud-extension)), show a notice, toasts, questions
   and popups (the game takes no input while a popup shows). Textures work only inside the mod's own pages, in the F1
@@ -589,6 +590,10 @@ on without it, or decline.
 | `sound_create(samples, frames, channels)`, `sound_play(sound, volume, pan)` | your own sounds, 48 kHz, over the game's |
 | `cutscene_bars(0 / 1)` | hides or shows the black bars of the cutscenes |
 | `engine_variable(name, value)` | an engine variable (true, false or a number), read by the engine at start: only from `sar_plugin_init` or `on_game_loaded` |
+| `game_file(path, data, size)` | the bytes the game reads for a file inside its archive `data.zip`; nothing is written to disk. Only from `sar_plugin_init` or `on_game_loaded`. You give what the game expects there (a texture in the original's size, format and layout) |
+| `controller(out)` | the make of the controller used last (Xbox, PlayStation, Nintendo) and which of its buttons does each button of the Switch, to name the buttons the player really presses |
+
+The last two came later than the others: check `SAR_HUD_HAS(hud, controller)` before calling them.
 
 ```c
 #include "plugin/sar_hud.h"
