@@ -527,6 +527,13 @@ static void part_visible(const SarHudCanvas *c, const Vue *v, int e, float *U, f
             if (w < c->width * 0.499f && bas[1] < c->height * 0.998f && note > mieux) mieux = note, *U = a, *V = b;
         }
 }
+// Le bas du viseur, en demi-hauteurs depuis le milieu : au-dessus des voyants des bombes, plus ou moins haut d'après le tableau de
+// bord, quand le vaisseau vole droit. Son texte s'y mêlerait.
+static float bas_du_viseur(const Vue *v) {
+    const Vue droit = {{0, 0, 0, 1}, 45, v->pivot, v->corps, {0, 0, 0}};
+    const V3 e = oeil(&droit), voyants = v3(-6.7f, 3.08f, v->corps ? 14.49f : 15.23f);
+    return borne((voyants.z - e.z) / ((e.x - voyants.x) * tanf(22.5f / DEG)) + 0.012f, -0.34f, -0.05f);
+}
 // ecrans : combien les écrans se voient, de 0 à 1 (celui du milieu s'efface en plus sous un message : milieu) ; verre : le viseur
 static void tableau_dessiner(const SarHudCanvas *c, const Instruments *i, const Vue *v, float ecrans, float milieu, float verre) {
     Plan p;
@@ -547,7 +554,7 @@ static void tableau_dessiner(const SarHudCanvas *c, const Instruments *i, const 
         else ecran_gauche(&p, i);
     }
     // le viseur : un verre au-dessus du tableau, à droite du réticule, tourné un peu vers le pilote. Il bouge avec le cockpit.
-    const float x0 = 0.54f, x1 = 0.96f, haut = 0.16f, bas = -0.34f, t = tanf(22.5f / DEG);   // en demi-hauteurs, depuis le milieu
+    const float x0 = 0.54f, x1 = 0.96f, bas = bas_du_viseur(v), haut = bas + 0.50f, t = tanf(22.5f / DEG);   // en demi-hauteurs, depuis le milieu
     const float coins[4][2] = {{x0, haut - 0.02f}, {x1, haut}, {x1, bas}, {x0, bas + 0.02f}};
     float q[8];
     int bons = verre > 0;
