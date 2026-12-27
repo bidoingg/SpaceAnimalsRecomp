@@ -176,7 +176,6 @@ static void essai_ailes(void) {
     VOIR(g_formes > sans + 8, "les marques sont à l'écran : %d formes, %d sans elles", g_formes, sans);
     VOIR(m.m[0].genre == MARQUE_AILE && m.m[1].genre == MARQUE_AILE && m.m[2].genre == MARQUE_MOTEURS && !m.m[0].rouge && !m.m[1].rouge && m.m[2].rouge, "les ailes en jaune, les réacteurs en rouge");
     VOIR(m.m[0].s[1].b.x < m.m[0].s[0].b.x && m.m[0].s[0].b.x < m.m[2].s[0].b.x + 0.02f && m.m[1].s[0].b.x > m.m[0].s[0].b.x && m.m[1].s[1].b.x > m.m[1].s[0].b.x, "vu de derrière : la gauche à gauche, la droite à droite");
-    VOIR(m.m[2].s[0].b.r > m.m[0].s[0].b.r, "les réacteurs sont du côté du joueur");
     VOIR(m.m[2].choisie && !m.m[0].choisie && !m.m[1].choisie, "le vaisseau entier : les réacteurs");
     coup_de_stick(1);
     VOIR(verrou().cle.partie == ZONE + 1, "à droite : l'aile droite (%d)", verrou().cle.partie);
@@ -192,6 +191,8 @@ static void essai_ailes(void) {
     g_pose[l->ent].p = v3(600, 180, 60), g_pose[l->ent].q = (Q4){0, 0, 1, 0}, passer(100, kTenu);
     peindre_sans(), peindre("casse-7-couleurs");
     m = marques();
+    // il est à gauche, vu de derrière : ses réacteurs, plus près du joueur que ses ailes, sont plus à gauche encore
+    VOIR(m.m[2].s[0].b.x < 0.5f * (m.m[0].s[0].b.x + m.m[1].s[0].b.x) - 0.002f, "les réacteurs sont à l'arrière : %f, les ailes à %f", m.m[2].s[0].b.x, 0.5f * (m.m[0].s[0].b.x + m.m[1].s[0].b.x));
     for (int i = 0; i < 2; i++) VOIR(teinte(&m.m[2].s[i], &m.m[2].s[i]) == 1, "à l'écran, les réacteurs sont rouges : %d", teinte(&m.m[2].s[i], &m.m[2].s[i]));
     for (int i = 0; i < 2; i++) VOIR(teinte(&m.m[i].s[0], &m.m[i].s[1]) == 2, "et les ailes jaunes : %d", teinte(&m.m[i].s[0], &m.m[i].s[1]));
     g_pose[l->ent].p = loin, g_pose[l->ent].q = (Q4){0, 0, 1, 0}, passer(100, kTenu);
@@ -570,6 +571,7 @@ static void essai_marques_boss(void) {
     PHASE(0x3e0, -1, X_ANDROSS, 1, 0);
     PHASE(0x3e4, -1, X_ANDROSS, 1, 1);
     PHASE(0x3e4, -1, X_ANDROSS, 2, 0);
+    PHASE(0x3e0, 0, X_ANDROSS, 1, 0);
 #undef PHASE
     static const struct { uint8_t x, boite, rouge; } coeurs[] = {{X_GRANGA, 0, 1}, {X_GRANGA, 3, 0}, {X_GORGON, 0, 1}, {X_GORGON, 4, 0}, {X_SHOGUN, 1, 1}, {X_SOUCOUPE, 3, 0}, {X_SOUCOUPE, 4, 1},
         {X_SARUMARINE, 0, 0}, {X_SARUMARINE, 2, 1}, {X_SARUMARINE, 5, 1}, {X_SARUMARINE, 3, 0}, {X_GORAS, 0, 0}, {X_GORAS, 85, 1}, {X_VULCAIN, 2, 0}, {X_VULCAIN, 8, 1}, {X_BACOON, 14, 0}, {X_BACOON, 18, 1},
