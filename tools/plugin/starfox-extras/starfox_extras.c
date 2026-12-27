@@ -265,7 +265,7 @@ enum {
     F_ROTATION, F_ECHELLE, F_REQUETE, F_ECRIRE,                                    // visée : fonctions du moteur appelées
     F_VOL_ARWING, F_VOL_LANDMASTER, F_VOL_SOUSMARIN, F_TOURELLE,                   // visée : gestionnaires remplacés
     F_LASER, F_LASER_LANDMASTER, F_TIR_CHARGE, F_BOMBE, F_FIN_VISEE,
-    F_RAYON = F_FIN_VISEE, F_RAYON_OU, F_PHYSIQUE, F_FIN_VUE,                      // une cible est-elle en vue ? (facultatif)
+    F_RAYON = F_FIN_VISEE, F_RAYON_OU, F_RAYON_QUI, F_PHYSIQUE, F_FIN_VUE,                      // une cible est-elle en vue ? (facultatif)
     F_VARIABLE = F_FIN_VUE, F_EFFETS, F_NB                                       // ralenti
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
@@ -298,6 +298,7 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_BOMBE] = {0x99902a0, {0xd503237f, 0x6db63bef, 0x6d0133ed, 0x6d022beb}},
     [F_RAYON] = {0xb51a160, {0xd503237f, 0xd10203ff, 0xa9037bfd, 0xf90023f9}},     // physics.raycast
     [F_RAYON_OU] = {0xb51cd10, {0x2f00e400, 0x2f00e401, 0xb4000301, 0x39404029}},  // physics.get_raycast_info_contact_position
+    [F_RAYON_QUI] = {0xb51cc00, {0xb4000301, 0x39404029, 0x7100453f, 0x540002a1}}, // le composant touché
     [F_PHYSIQUE] = {0xb514d80, {0xf9401808, 0x529e9f09, 0x52800022, 0x72a00589}},  // physics.wait
     [F_VARIABLE] = {0xb6ad600, {0xd503237f, 0xd10103ff, 0xfd000be8, 0xa9027bfd}},  // donne une valeur à une variable du moteur
     [F_EFFETS] = {0xb9b8bc0, {0xd503237f, 0xd10303ff, 0xfd002bea, 0x6d0623e9}},    // les effets avancent (s0 : secondes)
@@ -553,7 +554,9 @@ static void sur_reticule(SarCpu *c) {
             const uint64_t d = maintenant_ns() - ns;
             somme += d, pas_comptes++, pire = d > pire ? d : pire;
             if (ns - cout_dit > 5000000000u) {
-                api->log("check cost: %.3f ms a step, %.3f at most (%d steps)", (double)somme / pas_comptes * 1e-6, (double)pire * 1e-6, pas_comptes);
+                api->log("check cost: %.3f ms a step, %.3f at most (%d steps), of which waiting for the physics %.3f, %.3f at most", (double)somme / pas_comptes * 1e-6, (double)pire * 1e-6, pas_comptes,
+                         (double)g_attente / pas_comptes * 1e-6, (double)g_attente_max * 1e-6);
+                g_attente = g_attente_max = 0;
                 cout_dit = ns, somme = pire = 0, pas_comptes = 0;
             }
         }

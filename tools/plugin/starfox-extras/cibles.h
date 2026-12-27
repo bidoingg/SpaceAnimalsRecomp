@@ -81,22 +81,26 @@ static int position(SarCpu *c, uint64_t vm, uint64_t entite, V3 *p) {
     return r.o[16] == 6 && fini(*p);
 }
 // Un point donné dans le repère d'une entité, dans celui du monde ; *taille : la moyenne de ses trois échelles
-static int placer(SarCpu *c, uint64_t vm, uint64_t entite, V3 local, V3 *p, float *taille) {
+static int repere(SarCpu *c, uint64_t vm, uint64_t entite, V3 *p, Q4 *q, V3 *s) {
     const Valeur e = valeur_entite(entite);
     Valeur r;
-    Q4 q;
-    V3 s;
     if (!position(c, vm, entite, p)) return 0;
     moteur(c, F_ROTATION, vm, &e, &r);
     if (r.o[16] != 7) return 0;
-    memcpy(&q, r.o, sizeof q);
+    memcpy(q, r.o, sizeof *q);
     moteur(c, F_ECHELLE, vm, &e, &r);
-    memcpy(&s, r.o, sizeof s);
+    memcpy(s, r.o, sizeof *s);
     static int dit;
-    if (g_trace && !dit++) api->log("check scale: tag %d, (%.3f, %.3f, %.3f)", r.o[16], s.x, s.y, s.z);
-    const float a[3] = {fabsf(s.x), fabsf(s.y), fabsf(s.z)};
+    if (g_trace && !dit++) api->log("check scale: tag %d, (%.3f, %.3f, %.3f)", r.o[16], s->x, s->y, s->z);
+    const float a[3] = {fabsf(s->x), fabsf(s->y), fabsf(s->z)};
     for (int i = 0; i < 3; i++)
-        if (!(a[i] > 0.01f && a[i] < 100)) s = v3(1, 1, 1);   // pas une échelle
+        if (!(a[i] > 0.01f && a[i] < 100)) *s = v3(1, 1, 1);   // pas une échelle
+    return 1;
+}
+static int placer(SarCpu *c, uint64_t vm, uint64_t entite, V3 local, V3 *p, float *taille) {
+    Q4 q;
+    V3 s;
+    if (!repere(c, vm, entite, p, &q, &s)) return 0;
     *p = plus(*p, q_tourner(q, v3(s.x * local.x, s.y * local.y, s.z * local.z)));
     *taille = (fabsf(s.x) + fabsf(s.y) + fabsf(s.z)) / 3;
     return fini(*p);
@@ -188,6 +192,7 @@ static int motif_visable(int genre, float hauteur, float *malus) {
     static const uint8_t quand_meme[] = {17, 20, 22, 30, 31, 33, 77};
     for (size_t i = 0; i < sizeof jamais; i++)
         if (genre == jamais[i]) return 0;
+    if (genre == 61 || genre == 62 || genre == 65 || genre == 95 || genre == 97) return *malus = 0.6f, fabsf(hauteur) > 0.001f;   // astéroïdes
     if (fabsf(hauteur) > 0.001f) return 1;
     *malus = 0.25f;
     for (size_t i = 0; i < sizeof quand_meme; i++)
@@ -246,7 +251,7 @@ static uint64_t boite_boss(uint64_t boss, int de, int a) {
     return 0;
 }
 // Les autres ennemis n'ont pas de liste : leurs formes sont sur les entités d'en dessous, parcourues étage par étage.
-static uint64_t forme_dessous(uint64_t entite, int numero) {
+static int formes(uint64_t entite, int numero, uint64_t *sortie, int max) {   // numero -1 : toutes. Rend combien
     const uint64_t e = lire64(g_main + 0xf0ac058);
     if (!bonne(e)) return 0;
     const uint64_t entites = lire64(e + 0xd0), composants = lire64(e + 0xd8), h = lire64(e + 0xe8);
@@ -255,7 +260,7 @@ static uint64_t forme_dessous(uint64_t entite, int numero) {
     const uint64_t rang = (entite - entites) / 0xb8;
     if (rang >= 0xffff) return 0;
     uint16_t file[160];
-    int n = 0;
+    int n = 0, trouvees = 0;
     file[n++] = (uint16_t)rang;
     for (int i = 0; i < n; i++) {
         const uint64_t x = entites + 0xb8ull * file[i], l = lire64(x + 0x70);
@@ -263,7 +268,10 @@ static uint64_t forme_dessous(uint64_t entite, int numero) {
         for (int j = 0; bonne(l & ~7ull) && j < m && j < 64; j++) {
             const uint64_t f = composants + 0x58ull * lire_u16(l + 2u * (uint32_t)j), o = objet_de(f, lire_i(f + 0x40));
             if (!o) continue;
-            if (numero_forme(o, lire_u(lire64(o) + 0x30)) == numero && lire_o(o + 0x64)) return o;
+            const int no = numero_forme(o, lire_u(lire64(o) + 0x30));
+            if (no < 0 || (numero >= 0 && no != numero) || !lire_o(o + 0x64)) continue;
+            sortie[trouvees++] = o;
+            if (trouvees >= max) return trouvees;
         }
         uint32_t s = lire_u16(liens + 16ull * file[i] + 0xc);
         for (int garde = 0; s != 0xffff && n < (int)(sizeof file / sizeof *file) && garde < 128; garde++) {
@@ -271,7 +279,11 @@ static uint64_t forme_dessous(uint64_t entite, int numero) {
             s = lire_u16(liens + 16ull * s + 0xa);
         }
     }
-    return 0;
+    return trouvees;
+}
+static uint64_t forme_dessous(uint64_t entite, int numero) {
+    uint64_t f;
+    return numero >= 0 && formes(entite, numero, &f, 1) ? f : 0;
 }
 
 typedef struct {
@@ -443,9 +455,38 @@ static void noter_parties(SarCpu *c, uint64_t vm, Releve *r, uint64_t fiche, int
     }
 }
 
+// Ce que le vaisseau peut heurter : tout ce qui descend de enemy_base et porte une forme de collision, sauf ce qui n'a pas de
+// corps (bonus, effets, déclencheurs) et l'escadrille.
+static int solide(uint64_t type) {
+    static const uint32_t sans[] = {0x4f0f82b7, 0xc5af6b08, 0x2dc6f842, 0xd019fc82, 0xa51b2ed9, 0xc056ecac, 0xfb5624b6, 0x135a0629, 0x25770453, 0x5ead1b7b, 0x0a51ade9};
+    static struct { uint64_t type; uint32_t nom; int oui; } vus[256];
+    const uint32_t nom = lire_u(type + 0x30), k = (uint32_t)(type >> 4) * 2654435761u >> 24;
+    if (vus[k].type == type && vus[k].nom == nom) return vus[k].oui;
+    const uint64_t l = lire64(type + 0x128);
+    const int n = lire_i(type + 0x130);
+    int oui = 1;
+    for (int j = 0; j < (int)(sizeof sans / sizeof *sans); j++) {
+        oui = oui && nom != sans[j];
+        for (int i = 0; l && !(l & 3) && i < n && i < 32; i++) oui = oui && lire_u(l + 4u * (uint32_t)i) != sans[j];
+    }
+    vus[k].type = type, vus[k].nom = nom, vus[k].oui = oui;
+    return oui;
+}
+typedef struct { uint64_t fiche; int32_t gen; V3 ici; } Obstacle;
+static Obstacle g_obstacles[256];   // devant le vaisseau, relevés avec les cibles
+static int g_nobstacles;
+static void noter_obstacle(uint64_t f, int32_t gen, uint64_t o, uint64_t type, const Axe *axe) {
+    if (lire_i(o + 0x3c) != 2 || g_nobstacles >= (int)(sizeof g_obstacles / sizeof *g_obstacles)) return;
+    const V3 ici = v3(-lire_f(o + 0x84), -lire_f(o + 0x88), lire_f(o + 0x8c)), d = moins(ici, axe->o);
+    if (!fini(ici) || scalaire(d, axe->d) < -600 || norme(d) > 4200) return;
+    if (!solide(type) || (nommee(type, "enemy_small_patterned") && (lire_o(o + 0x496) & 1 || lire_i(o + 0x364) == 40))) return;
+    g_obstacles[g_nobstacles++] = (Obstacle){f, gen, ici};
+}
+
 // Tous les ennemis que l'on peut viser depuis `axe`, et leurs parties. garde : la cible du moment, relevée où qu'elle soit.
 static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde, int par_parties, Candidat *sortie) {
     Releve r = {sortie, 0, garde};
+    g_nobstacles = 0;
     static uint64_t fiches[REQUETE_MAX];   // un seul fil à la fois
     struct { uint64_t vm, e, nom; uint32_t type, zero; uint64_t rien[8], sortie; int32_t place, zero2; uint64_t fin; } q = {
         .vm = vm, .e = lire64(g_main + 0xf0ac058), .nom = g_main + 0xc1bb2d2, .type = 0x8bea816f, .sortie = (uint64_t)(uintptr_t)fiches, .place = REQUETE_MAX};
@@ -475,6 +516,7 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         const uint64_t type = lire64(o);
         const uint32_t nom = lire_u(type + 0x30);
         const int x = espece(type);
+        if (x >= X_BOSS || lire_o(o + 0xf4) & 1) noter_obstacle(f, gen, o, type, axe);
         if (x == X_RIEN || lire_i(o + 0x3c) != 2) { ote[x != X_RIEN]++; continue; }   // 2 : en vie ; les autres dorment, arrivent ou meurent
         const int boss = x >= X_BOSS, prise = garde->actif && garde->cle.rec == f && garde->cle.gen == gen;
         if (!boss && !(lire_o(o + 0xf4) & 1)) { ote[2]++; continue; }       // caché
@@ -493,7 +535,7 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         const int p_no = x == X_LOUP ? lire_i(o + 0x344) : 10;
         if (x == X_MOTIF && (lire_o(o + 0x496) & 1 || !motif_visable(genre, hauteur, &k.malus))) { ote[4]++; continue; }
         if (p_no < 4 || p_no == 8 || p_no == 9 || (x == X_KATINA && lire_i(o + 0x368) == 1)) { ote[4]++; continue; }   // des amis
-        k.grand = boss;
+        k.grand = x >= X_TOUR;
         if (nom == 0xc88328b9 && lire_o(o + 0x51d) & 1) continue;                                      // Star Wolf, hors scène
         if (x == X_PETIT && fabsf(hauteur) < 0.001f) { ote[4]++; continue; }                                         // un décor
         if (x == X_MARQUE) k.malus = 0.2f;
@@ -573,59 +615,77 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
 // ------------------------------------------------------------------------------------------------------------- en vue ?
 
 // Avant de verrouiller un tir chargé, le jeu tire un rayon du vaisseau à la cible ; le même ici, avec ses constantes, celles
-// de vehicle_combat_controller. Rien de touché, ou à moins de 480 unités de la cible : elle est en vue.
+// de vehicle_combat_controller. Rien de touché, ou la cible elle-même, ou à moins de 480 unités d'elle : elle est en vue.
 #define TOUT_PRES 480.0f
-static int g_regarde;                    // les fonctions qu'il faut sont là
-static struct { int neuves, bouchees; } g_vues;   // depuis que ce vaisseau vole : premières fois, et celles où quelque chose cachait la cible
+static int g_regarde;       // les fonctions qu'il faut sont là
+static uint32_t g_etape;    // les étapes du réticule, qu'une cible soit demandée ou non
+static struct { int rayons, clairs, sans; uint32_t depuis; } g_vues;   // pour ce vaisseau : rayons vers une cible, ceux que rien n'arrête ; à ne pas croire ; début de la demande
+static uint64_t g_attente, g_attente_max;   // (essais) ns passées à attendre la physique
 typedef struct { Valeur masque, groupe; } Regard;
 static int regard_de(uint64_t combat, Regard *g) {
     const uint64_t k = combat ? lire64(combat + 0x30) : 0;
-    if (!bonne(k) || lire_o(k + 0x2f8) != 0x11 || lire_o(k + 0x310) != 0x11 || !lire64(k + 0x2e8) || !lire64(k + 0x300)) return 0;
+    if (!g_regarde || !bonne(k) || lire_o(k + 0x2f8) != 0x11 || lire_o(k + 0x310) != 0x11 || !lire64(k + 0x2e8) || !lire64(k + 0x300)) return 0;
     memcpy(&g->masque, sar_guest_ptr(k + 0x2e8), sizeof g->masque), memcpy(&g->groupe, sar_guest_ptr(k + 0x300), sizeof g->groupe);
     return 1;
 }
-static int en_vue(SarCpu *c, uint64_t vm, const Regard *g, V3 de, V3 a, float marge, V3 *ou) {
+// Comme les scripts du jeu : la physique de cette étape doit avoir fini avant le premier rayon.
+static void attendre_physique(SarCpu *c, uint64_t vm) {
+    static uint32_t quand;
+    if (quand == g_etape) return;
+    Valeur rien;
+    const uint64_t t = maintenant_ns();
+    moteur(c, F_PHYSIQUE, vm, NULL, &rien);
+    const uint64_t d = maintenant_ns() - t;
+    g_attente += d, g_attente_max = d > g_attente_max ? d : g_attente_max;
+    quand = g_etape;
+}
+// Ce composant de collision est-il un morceau de cet ennemi ?
+static int est_a_lui(uint64_t touche, Cle k) {
+    const uint64_t o = objet_de(k.rec, k.gen);
+    uint64_t f[48];
+    if (!o || !touche) return 0;
+    if (touche == k.rec) return 1;
+    for (int i = formes(entite_de(k.rec), -1, f, 48) - 1; i >= 0; i--)
+        if (lire64(f[i] + 8) == touche) return 1;
+    const Liste l = espece(lire64(o)) >= X_BOSS ? liste(o, 0x3a0) : (Liste){0};
+    for (int i = 0; i < l.n; i++)
+        if (lire_o(l.valeurs + 24u * (uint32_t)i + 0x10) == 0x12 && lire64(l.valeurs + 24u * (uint32_t)i) == touche) return 1;
+    return 0;
+}
+typedef struct { V3 p; float marge; Cle cle; } But;
+static But but_de(V3 p, float rayon, float marge, Cle cle) { return (But){p, fmaxf(2 * rayon, marge), cle}; }
+// Rien entre ces deux points, sinon la cible ou ce qui la touche ? *ou, *qui : ce que le rayon a rencontré, et où
+static int degage(SarCpu *c, uint64_t vm, const Regard *g, V3 de, V3 a, const But *but, V3 *ou, uint64_t *qui) {
     static const uint32_t non;
     const Valeur args[7] = {valeur(6, &de, sizeof de), valeur(6, &a, sizeof a), g->masque, g->groupe, valeur(3, &non, 4), valeur(3, &non, 4), valeur(3, &non, 4)};
     Valeur touche, p;
     moteur(c, F_RAYON, vm, args, &touche);
-    *ou = a;
+    *ou = a, *qui = 0;
     if (touche.o[16] != 0x11 || !lire64((uint64_t)(uintptr_t)touche.o)) return 1;
     moteur(c, F_RAYON_OU, vm, &touche, &p);
     if (p.o[16] != 6) return 1;
     memcpy(ou, p.o, sizeof *ou);
-    return !fini(*ou) || norme(moins(*ou, a)) <= marge;
+    moteur(c, F_RAYON_QUI, vm, &touche, &p);
+    if (p.o[16] == 0x12) *qui = lire64((uint64_t)(uintptr_t)p.o);
+    return !fini(*ou) || norme(moins(*ou, but->p)) <= but->marge || est_a_lui(*qui, but->cle);
 }
-// Sur le chemin de la cible, une aile de chaque côté et le dessus : un pilier, une arche, une paroi ? Pas le dessous : le
-// vaisseau suit aussi une cible au ras du sol.
-static int chemin_barre(SarCpu *c, uint64_t vm, uint64_t combat, V3 de, const Verrou *v, float devant) {
-    Regard g;
-    const V3 d = moins(v->p, de);
-    const float l = norme(d);
-    if (!g_regarde || g_vues.neuves < 0 || !(l > 1) || !regard_de(combat, &g)) return 0;
-    const V3 cote = unitaire(vectoriel(d, v3(0, 0, 1))), haut = vectoriel(cote, unitaire(d));
-    const V3 a = l <= devant ? v->p : plus(de, fois(d, devant / l)), decale[3] = {fois(cote, 90), fois(cote, -90), fois(haut, 50)};
-    Valeur rien;
-    moteur(c, F_PHYSIQUE, vm, NULL, &rien);
-    V3 ou;
-    for (int i = 0; i < 3; i++)
-        if (!en_vue(c, vm, &g, plus(de, decale[i]), plus(a, decale[i]), l <= devant ? fmaxf(2 * v->rayon, TOUT_PRES) : 0, &ou)) return 1;
-    return 0;
+// (essais) Le nom de ce qu'un rayon a rencontré
+static const char *nom_de(uint64_t fiche) {
+    const uint64_t o = bonne(fiche) ? objet_de(fiche, lire_i(fiche + 0x40)) : 0;
+    return o ? nom_type(lire64(o)) : "?";
 }
 // Pour chaque candidat : quelque chose le cache-t-il ? La cible du moment à chaque étape, les autres à tour de rôle.
 static void regarder(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *axe, const Verrou *v, Candidat *k, int n) {
     typedef struct { Cle cle; uint32_t quand; int cachee; } Vue;
-    static Vue vues[96];
-    static uint32_t etape;
+    static Vue vues[256];   // plus que de candidats : une place qui sert encore n'est jamais la plus vieille
     enum { NB = sizeof vues / sizeof *vues };
     Regard g;
-    int ici[CIBLES_MAX], neufs = 24, revus = 4, attendu = 0;   // par étape : jamais vus, déjà vus
-    if (!g_regarde || g_vues.neuves < 0 || !n || !regard_de(combat, &g)) return;
-    etape++;
+    int ici[CIBLES_MAX], neufs = 24, revus = 4;   // par étape : jamais vus, déjà vus
+    if (!n || !regard_de(combat, &g)) return;
     for (int i = 0; i < n; i++) {
         ici[i] = -1;
-        for (int j = 0; j < NB && !k[i].grand; j++)
-            if (vues[j].quand && etape - vues[j].quand < 60 && meme_cle(vues[j].cle, k[i].cle)) ici[i] = j;
+        for (int j = 0; j < NB && !k[i].grand; j++)   // ce qui a été vu avant cet appui ne vaut plus rien
+            if (vues[j].cle.rec && g_etape - vues[j].quand < 60 && g_etape - vues[j].quand <= g_etape - g_vues.depuis && meme_cle(vues[j].cle, k[i].cle)) ici[i] = j;
     }
     for (;;) {
         int b = -1;
@@ -633,39 +693,200 @@ static void regarder(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *axe, co
         for (int i = 0; i < n; i++) {
             const V3 d = moins(k[i].p, axe->o);
             const float l = norme(d), angle = ecart_angle(d, axe->d);
-            if (k[i].grand || l > axe->portee || l < 200 || angle > (axe->rails ? 50 : 75)) continue;
-            const uint32_t vieux = ici[i] < 0 ? 0 : etape - vues[ici[i]].quand;
-            const float presse = ici[i] < 0 ? (neufs > 0 ? 500 - angle : 0) : !vieux ? 0 : v->actif && meme_cle(k[i].cle, v->cle) ? 1000 : vieux >= 6 && revus > 0 ? (float)vieux : 0;
+            const int elle = v->actif && meme_cle(k[i].cle, v->cle);
+            if (k[i].grand || l < 200 || (!elle && (l > axe->portee || angle > (axe->rails ? 50 : 75)))) continue;
+            const uint32_t vieux = ici[i] < 0 ? 0 : g_etape - vues[ici[i]].quand;
+            const float presse = ici[i] >= 0 && !vieux ? 0 : elle ? 1000 : ici[i] < 0 ? (neufs > 0 ? 500 - angle : 0) : vieux >= 6 && revus > 0 ? (float)vieux : 0;
             if (presse > s) s = presse, b = i;
         }
         if (b < 0) break;
-        if (!attendu++) {   // comme les scripts du jeu : la physique de cette étape doit avoir fini
-            Valeur rien;
-            moteur(c, F_PHYSIQUE, vm, NULL, &rien);
-        }
+        attendre_physique(c, vm);
         int j = ici[b];
         const int neuve = j < 0;
         neuve ? neufs-- : revus--;
         if (neuve) {   // la place la plus vieille
             j = 0;
-            for (int i = 1; i < NB; i++)
-                if (!vues[i].quand || (vues[j].quand && etape - vues[i].quand > etape - vues[j].quand)) j = i;
+            for (int i = 1; i < NB && vues[j].cle.rec; i++)
+                if (!vues[i].cle.rec || g_etape - vues[i].quand > g_etape - vues[j].quand) j = i;
             vues[j].cachee = 0;
         }
         V3 ou;
-        const int cachee = !en_vue(c, vm, &g, axe->o, k[b].p, fmaxf(2 * k[b].rayon, TOUT_PRES), &ou);
+        uint64_t qui;
+        const But but = but_de(k[b].p, k[b].rayon, TOUT_PRES, k[b].cle);
+        const int cachee = !degage(c, vm, &g, axe->o, k[b].p, &but, &ou, &qui);
         static int dites;
-        if (g_trace && dites < 400 && (neuve || cachee != vues[j].cachee))
-            dites++, api->log("check sight: %llx part %d, %.0f away: %s, the ray ends %.0f from it", (unsigned long long)k[b].cle.rec, k[b].cle.partie,
-                              norme(moins(k[b].p, axe->o)), cachee ? "hidden" : "in view", norme(moins(ou, k[b].p)));
-        vues[j] = (Vue){k[b].cle, etape, cachee}, ici[b] = j;
-        g_vues.neuves += neuve, g_vues.bouchees += neuve && cachee;
+        if (g_trace && dites < 500 && (neuve || cachee != vues[j].cachee))
+            dites++, api->log("check sight: %llx part %d, %.0f away: %s, the ray ends %.0f from it, %.0f from the ship, on %.30s", (unsigned long long)k[b].cle.rec, k[b].cle.partie,
+                              norme(moins(k[b].p, axe->o)), cachee ? "hidden" : "in view", norme(moins(ou, k[b].p)), norme(moins(ou, axe->o)), qui ? nom_de(qui) : "nothing known");
+        vues[j] = (Vue){k[b].cle, g_etape, cachee}, ici[b] = j;
+        g_vues.rayons++, g_vues.clairs += !cachee;
     }
-    for (int i = 0; i < n; i++) k[i].cachee = ici[i] >= 0 && vues[ici[i]].cachee;
-    if (g_vues.neuves >= 40 && g_vues.bouchees == g_vues.neuves) {   // tout serait caché : les rayons touchent autre chose que des murs
-        g_vues.neuves = -1;
-        for (int i = 0; i < n; i++) k[i].cachee = 0;
-        api->log("line of sight: every target would be hidden, so it is left out");
+    for (int i = 0; i < n; i++) k[i].cachee = ici[i] >= 0 && vues[ici[i]].cachee && norme(moins(k[i].p, axe->o)) >= 200;
+    // Tout serait caché, depuis le début : les rayons touchent autre chose que des murs. On ne les croit plus, jusqu'au premier qui passe.
+    const int sans = g_vues.rayons >= 150 && !g_vues.clairs;
+    if (sans != g_vues.sans) api->log("line of sight: %s", sans ? "every target would be hidden, so it is left out" : "back in use");
+    g_vues.sans = sans;
+    for (int i = 0; i < n && sans; i++) k[i].cachee = 0;
+}
+// (essais) Les constantes de ce contrôleur d'armes qui désignent des ressources : celles d'un rayon en font partie
+static void dire_constantes(uint64_t combat) {
+    static uint64_t dits[4];
+    const uint64_t k = combat ? lire64(combat + 0x30) : 0, type = combat ? lire64(combat) : 0;
+    int i = 0;
+    while (i < 4 && dits[i] && dits[i] != type) i++;
+    if (!bonne(k) || !bonne(type) || i == 4 || dits[i] == type) return;
+    dits[i] = type;
+    Regard g;
+    api->log("check rays: %.40s, usable %d", nom_type(type), regard_de(combat, &g));
+    for (uint32_t x = 0; x <= 0x3e8; x += 8) {
+        const uint64_t p = lire64(k + x);
+        if (lire_o(k + x + 0x10) != 0x11) continue;
+        if (!bonne(p)) { api->log("check rays: +%x empty", x); continue; }
+        api->log("check rays: +%x -> %llx: %llx %llx %llx %llx %llx %llx %llx %llx", x, (unsigned long long)p, (unsigned long long)lire64(p), (unsigned long long)lire64(p + 8),
+                 (unsigned long long)lire64(p + 16), (unsigned long long)lire64(p + 24), (unsigned long long)lire64(p + 32), (unsigned long long)lire64(p + 40),
+                 (unsigned long long)lire64(p + 48), (unsigned long long)lire64(p + 56));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------- la voie libre
+
+// Une forme de collision, telle qu'elle est à cette étape
+static int bloc_de(SarCpu *c, uint64_t vm, uint64_t forme, Bloc *b) {
+    const uint64_t fiche = lire64(forme + 8), k = lire64(forme + 0x30);
+    const uint64_t entite = bonne(fiche) ? entite_de(fiche) : 0;
+    V3 p, s, d = v3(80, 80, 80);   // un maillage : sa taille n'est écrite nulle part
+    if (!entite || !repere(c, vm, entite, &p, &b->q, &s)) return 0;
+    if (bonne(k)) {
+        const uint32_t nom = lire_u(lire64(forme) + 0x30), type = lire_o(k + 0x238);
+        const float r = lire_f(k + 0x228);
+        if ((nom == 0xbc0506e9 || nom == 0x0c5e57a3) && type == 6) d = lire_v(k + 0x228);
+        else if (nom == 0x38ee9800 && type == 4) d = v3(r, r, r);
+        else if (nom == 0x45ac1e41 && type == 4 && lire_o(k + 0x250) == 4) d = fois(v3(1, 1, 1), r / 2 + lire_f(k + 0x240));
+    }
+    const V3 l = lire_v(forme + 0xa0);
+    b->demi = v3(borne(fabsf(d.x * s.x), 5, 2500), borne(fabsf(d.y * s.y), 5, 2500), borne(fabsf(d.z * s.z), 5, 2500));
+    b->p = plus(p, q_tourner(b->q, v3(s.x * l.x, s.y * l.y, s.z * l.z)));
+    return fini(b->p) && fini(b->demi) && fabsf(b->q.x * b->q.x + b->q.y * b->q.y + b->q.z * b->q.z + b->q.w * b->q.w - 1) < 0.1f;
+}
+#define BLOCS_MAX 48
+typedef struct { Bloc b[BLOCS_MAX]; uint64_t fiche[BLOCS_MAX]; int n; } Blocs;
+// Les blocs assez près de la voie pour compter, la cible à part. portee : jusqu'où l'on regarde
+static void blocs_devant(SarCpu *c, uint64_t vm, V3 de, V3 d, float portee, const But *but, int grand, Blocs *r) {
+    typedef struct { uint64_t fiche, forme[6]; int32_t gen, forme_gen[6]; uint32_t cherche, vu; int n; V3 p, v; } Connu;
+    static Connu connus[256];
+    int cherches = 12;   // de nouvelles formes à trouver, par étape
+    r->n = 0;
+    for (int i = 0; i < g_nobstacles && r->n < BLOCS_MAX; i++) {
+        const Obstacle *o = &g_obstacles[i];
+        if (o->fiche == but->cle.rec) continue;
+        const V3 l = moins(o->ici, de);
+        if (norme(moins(l, fois(d, borne(scalaire(l, d), 0, portee)))) > 1500) continue;
+        const uint64_t obj = objet_de(o->fiche, o->gen), ent = obj ? entite_de(o->fiche) : 0;
+        if (!ent) continue;
+        Connu *k = &connus[(uint32_t)(o->fiche >> 3) * 2654435761u >> 24];
+        if (k->fiche != o->fiche || k->gen != o->gen) *k = (Connu){.fiche = o->fiche, .gen = o->gen, .n = -1};
+        if ((k->n < 0 || g_etape - k->cherche > 90) && cherches > 0) {   // ses formes changent parfois
+            uint64_t f[6];
+            k->n = formes(ent, -1, f, 6), k->cherche = g_etape, cherches--;
+            for (int j = 0; j < k->n; j++) k->forme[j] = lire64(f[j] + 8), k->forme_gen[j] = bonne(k->forme[j]) ? lire_i(k->forme[j] + 0x40) : 0;
+        }
+        V3 p;
+        if (k->n <= 0 || !position(c, vm, ent, &p)) continue;
+        const uint32_t pas = g_etape - k->vu;
+        if (pas > 0 && pas <= 6 && k->vu) {
+            const V3 v = fois(moins(p, k->p), 1 / (ETAPE * (float)pas));
+            k->v = norme(v) < 6000 ? plus(k->v, fois(moins(v, k->v), 0.25f)) : v3(0, 0, 0);
+        } else if (pas) {
+            k->v = v3(0, 0, 0);
+        }
+        k->p = p, k->vu = g_etape;
+        for (int j = 0; j < k->n && r->n < BLOCS_MAX; j++) {
+            const uint64_t f = objet_de(k->forme[j], k->forme_gen[j]);
+            Bloc *b = &r->b[r->n];
+            if (!f || !lire_o(f + 0x64) || !bloc_de(c, vm, f, b) || (grand && norme(moins(b->p, but->p)) < 600)) continue;   // contre un boss : un morceau de lui
+            b->v = k->v, r->fiche[r->n++] = o->fiche;
+        }
+    }
+}
+// Libre, jusqu'à `a` ? Ni bloc, ni mur devant une aile ou l'autre, le dessus, le ventre. (Au ras du sol, le rayon du ventre part
+// de dessous et ne rencontre rien.) *qui : la fiche de ce qui gêne, 0 : rien que l'on connaisse
+static int sans_bloc(const Blocs *r, V3 de, V3 a, float duree, uint64_t *qui) {
+    for (int i = 0; i < r->n; i++)
+        if (heurte(&r->b[i], de, a, duree) <= 1) return *qui = r->fiche[i], 0;
+    return 1;
+}
+static int sans_mur(SarCpu *c, uint64_t vm, const Regard *g, V3 de, V3 a, const But *but, uint64_t *qui) {
+    const V3 d = unitaire(moins(a, de)), cote = unitaire(vectoriel(d, v3(0, 0, 1))), haut = vectoriel(cote, d);
+    const V3 decale[5] = {{0, 0, 0}, fois(cote, 90), fois(cote, -90), fois(haut, 50), fois(haut, -60)};
+    V3 ou;
+    attendre_physique(c, vm);
+    for (int i = 0; i < 5; i++)
+        if (!degage(c, vm, g, plus(de, decale[i]), plus(a, decale[i]), but, &ou, qui)) return 0;
+    return 1;
+}
+static V3 devier(V3 d, int detour) {   // vers la cible, ou à côté
+    if (!detour) return unitaire(d);
+    return vers(lacet_de(d) + kDetours[detour - 1][0], borne(tangage_de(d) + kDetours[detour - 1][1], -85, 85));
+}
+// Tourné vers là, où va-t-il ? Sur ses rails, l'Arwing glisse de côté 1,4 fois plus vite que son angle ne le dit.
+static V3 route(V3 d, const Axe *axe) {
+    if (!axe->glisse) return d;
+    const V3 devant = fois(axe->rail, scalaire(d, axe->rail));
+    return unitaire(plus(devant, fois(moins(d, devant), 1.4f)));
+}
+// À chaque étape : peut-on mener le vaisseau vers sa cible ? Sinon, à côté de ce qui gêne ; sinon, le laisser au joueur. Une
+// seconde de vol doit être libre, même si la cible est plus près : il ne s'arrête pas à elle. Sans rayons, il ne voit pas les
+// murs : il ne mène rien.
+static void chercher_voie(SarCpu *c, uint64_t vm, uint64_t combat, const Axe *axe, const Verrou *v, int grand, float vitesse, int detours, Voie *r) {
+    static Blocs blocs;
+    static int suite;
+    Regard g;
+    const But but = {v->p, 0, v->cle};
+    const V3 d = moins(v->p, axe->o);
+    const float devant = borne(vitesse * 1.1f, 300, 2200), duree = devant / fmaxf(vitesse, 100);
+    const Voie avant = *r;
+    uint64_t qui = 0;
+    if (norme(d) < 1) return;
+    if (!regard_de(combat, &g) || g_vues.sans) {
+        *r = (Voie){15, 0};
+        return;
+    }
+    const V3 droit = route(unitaire(d), axe);
+    blocs_devant(c, vm, axe->o, droit, devant, &but, grand, &blocs);
+    const V3 la = plus(axe->o, fois(droit, devant));
+    const int libre = !v->cachee && sans_bloc(&blocs, axe->o, la, duree, &qui) && sans_mur(c, vm, &g, axe->o, la, &but, &qui);
+    r->barre = !libre ? 15 : r->barre > 0 ? r->barre - 1 : 0;   // la voie libérée, il attend encore un peu
+    const uint64_t gene = qui;
+    if (!r->barre || !detours) {
+        r->detour = 0;
+    } else {
+        int essais = 3, choix = 0;   // des rayons pour trois détours par étape
+        float cout[DETOURS];
+        V3 ou[DETOURS];
+        for (int i = 0; i < DETOURS; i++) {   // le plus petit écart d'abord, plutôt du côté où il va déjà ; celui du moment, s'il va encore
+            const V3 u = devier(d, i + 1);
+            ou[i] = plus(axe->o, fois(route(u, axe), devant));
+            cout[i] = i + 1 == r->detour ? -1 : hypotf(kDetours[i][0], kDetours[i][1]) + 0.3f * ecart_angle(u, axe->d);
+            if (suite >> i & 1 || !sans_bloc(&blocs, axe->o, ou[i], duree, &qui)) cout[i] = 1e9f;   // `suite` : les étapes d'avant viennent de les écarter
+        }
+        while (!choix && essais-- > 0) {
+            int b = -1;
+            for (int i = 0; i < DETOURS; i++)
+                if (cout[i] < 1e8f && (b < 0 || cout[i] < cout[b])) b = i;
+            if (b < 0) break;
+            if (sans_mur(c, vm, &g, axe->o, ou[b], &but, &qui)) choix = b + 1;
+            else suite |= 1 << b, cout[b] = 1e9f;
+        }
+        r->detour = choix;
+    }
+    if (g_etape % 20 == 0 || r->detour || !r->barre) suite = 0;
+    static int dites;
+    if (g_trace && dites < 800 && (!avant.barre != !r->barre || avant.detour != r->detour)) {
+        dites++;
+        const char *const quoi = gene ? nom_de(gene) : v->cachee ? "what hides the target" : libre ? "nothing any more" : "a wall";
+        if (!r->barre) api->log("check path: clear again");
+        else if (r->detour) api->log("check path: %.30s is in the way, goes past it (%.0f, %.0f), %d objects near", quoi, kDetours[r->detour - 1][0], kDetours[r->detour - 1][1], blocs.n);
+        else api->log("check path: %.30s is in the way, following stops, %d objects near", quoi, blocs.n);
     }
 }
 // Est-il toujours là, et en vie ?

@@ -456,8 +456,47 @@ static void essai_suite(void) {
     VOIR(saut < 0.0016f && recul < 0.0003f, "saut %f, recul %f (le pas moyen est %f)", saut, recul, 0.004f * 6.06f / 37);
 }
 
+// Un bloc qui bouge et tourne n'importe comment : la réponse exacte est comparée à 400 instants du trajet
+static void essai_blocs(void) {
+    int oui = 0;
+    for (int i = 0; i < 20000; i++) {
+        Bloc b = {.p = v3(hasard(-1500, 1500), hasard(-600, 600), hasard(-600, 600)), .demi = v3(hasard(5, 400), hasard(5, 400), hasard(5, 400)),
+                  .v = v3(hasard(-600, 600), hasard(-600, 600), hasard(-600, 600)), .q = {hasard(-1, 1), hasard(-1, 1), hasard(-1, 1), hasard(-1, 1)}};
+        const float n = sqrtf(b.q.x * b.q.x + b.q.y * b.q.y + b.q.z * b.q.z + b.q.w * b.q.w);
+        if (n < 0.1f) continue;
+        b.q = (Q4){b.q.x / n, b.q.y / n, b.q.z / n, b.q.w / n};
+        const V3 a = v3(hasard(300, 2200), hasard(-500, 500), hasard(-500, 500));
+        const float t = heurte(&b, v3(0, 0, 0), a, 1.1f);
+        const Q4 inverse = {-b.q.x, -b.q.y, -b.q.z, b.q.w};
+        float vu = 2, frole = 2;   // le premier instant où il est dedans ; dedans à dix unités près
+        int debut = 0;
+        for (int k = 0; k <= 400; k++) {
+            const float u = (float)k / 400;
+            const V3 l = q_tourner(inverse, moins(fois(a, u), plus(b.p, fois(b.v, 1.1f * u))));
+            const float d = fmaxf(fabsf(l.x) - b.demi.x, fmaxf(fabsf(l.y) - b.demi.y, fabsf(l.z) - b.demi.z)) - LARGEUR;
+            if (d < 0 && !k) debut = 1;
+            if (d < 0 && vu > 1) vu = u;
+            if (d < 12 && frole > 1) frole = u;
+        }
+        if (debut) continue;   // déjà contre lui : essayé plus bas
+        VOIR(vu > 1 || fabsf(t - vu) < 0.004f, "bloc touché à %f, rendu %f", vu, t);
+        VOIR(t > 1 || frole <= 1, "bloc jamais approché, rendu %f", t);
+        oui += t <= 1;
+    }
+    VOIR(oui > 2000, "%d touchés", oui);
+    const Bloc c = {.p = v3(100, 0, 0), .demi = v3(50, 50, 50), .q = {0, 0, 0, 1}};
+    VOIR(heurte(&c, v3(0, 0, 0), v3(1000, 0, 0), 1) == 0, "contre lui, vers lui");
+    VOIR(heurte(&c, v3(0, 0, 0), v3(-1000, 0, 0), 1) == 2, "contre lui, on s'éloigne");
+    for (int i = 0; i < 1000; i++) {
+        const float l = hasard(-179, 179), h = hasard(-80, 80);
+        const V3 d = vers(l, h);
+        VOIR(fabsf(norme(d) - 1) < 1e-4f && fabsf(replier(lacet_de(d) - l)) < 0.05f && fabsf(tangage_de(d) - h) < 0.05f, "direction (%f, %f)", l, h);
+    }
+}
+
 int main(void) {
     srand(7);
+    essai_blocs();
     essai_tirs();
     essai_verrou();
     essai_suivi();

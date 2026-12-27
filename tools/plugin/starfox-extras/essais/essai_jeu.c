@@ -14,7 +14,7 @@ static int g_faits, g_rates;
 
 // ------------------------------------------------------------------------------------------------------------ le faux jeu
 #define MAIN_TAILLE 0xf200000ull
-#define NB 400          // entités
+#define NB 700          // entités
 static uint8_t *g_mem;  // main
 static uint64_t g_ns = 5000000000ull;
 typedef struct { V3 p, s; Q4 q; } Pose;
@@ -132,19 +132,34 @@ static void placer_reticule(void) {
 // Des murs (des boîtes), que les rayons du moteur rencontrent
 static struct { V3 a, b; } g_murs[8];
 static int g_nmurs, g_rayons, g_physique_prete;
-static uint64_t g_touche[2];        // ce que désigne la réponse d'un rayon : le point touché
-static int heurter(V3 de, V3 a, V3 *ou) {   // le premier mur entre ces deux points
+static uint64_t g_ressources[2][8];   // ce que désignent les constantes d'un rayon : masque, groupe
+static int g_corps;                 // les rayons rencontrent aussi les boîtes des ennemis
+static uint64_t g_touche[4];        // ce que désigne la réponse d'un rayon : le point touché, le composant
+static int heurter(V3 de, V3 a, V3 *ou, uint64_t *qui) {   // le premier mur entre ces deux points
+    *qui = 0;
     const float o[3] = {de.x, de.y, de.z}, d[3] = {a.x - de.x, a.y - de.y, a.z - de.z};
     float pres = 2;
-    for (int m = 0; m < g_nmurs; m++) {
-        const float bas[3] = {g_murs[m].a.x, g_murs[m].a.y, g_murs[m].a.z}, haut[3] = {g_murs[m].b.x, g_murs[m].b.y, g_murs[m].b.z};
+    for (int m = 0; m < g_nmurs + (g_corps ? g_ncomps : 0); m++) {
+        V3 x, y;
+        uint64_t lui = 0;
+        if (m < g_nmurs) x = g_murs[m].a, y = g_murs[m].b;
+        else {
+            lui = adr(g_comps + 0x58 * (m - g_nmurs));
+            const uint64_t o = EC(lui, uint64_t), k = EC(o + 0x30, uint64_t);
+            if (EC(EC(o, uint64_t) + 0x30, uint32_t) != 0xbc0506e9 || EC(lui + 0x44, int32_t) != -1) continue;
+            V3 demi;
+            memcpy(&demi, (void *)(uintptr_t)(k + 0x228), 12), memcpy(&x, (void *)(uintptr_t)(o + 0xa0), 12);
+            const V3 milieu = plus(g_pose[entite_n(EC(lui + 8, uint64_t))].p, x);
+            x = moins(milieu, demi), y = plus(milieu, demi);
+        }
+        const float bas[3] = {x.x, x.y, x.z}, haut[3] = {y.x, y.y, y.z};
         float t0 = 0, t1 = 1;
         for (int i = 0; i < 3; i++) {
             if (fabsf(d[i]) < 1e-6f) { if (o[i] < bas[i] || o[i] > haut[i]) t0 = 2; continue; }
             const float u = (bas[i] - o[i]) / d[i], v = (haut[i] - o[i]) / d[i];
             t0 = fmaxf(t0, fminf(u, v)), t1 = fminf(t1, fmaxf(u, v));
         }
-        if (t0 <= t1 && t0 < pres) pres = t0;
+        if (t0 <= t1 && t0 > 0 && t0 < pres) pres = t0, *qui = lui;
     }
     if (pres > 1) return 0;
     *ou = plus(de, fois(moins(a, de), pres));
@@ -165,7 +180,7 @@ static void nouveau_monde(void) {
     EC(g_reticule_o + 0x30, uint64_t) = adr(params);
     EC(g_combat_o + 0xe8, int32_t) = -1, g_combat_o[0xf0] = 0x12;
     const uint64_t k = EC(g_combat_o + 0x30, uint64_t);   // les constantes de ses rayons
-    EC(k + 0x2e8, uint64_t) = 0x11110, EC(k + 0x2f8, uint8_t) = 0x11, EC(k + 0x300, uint64_t) = 0x22220, EC(k + 0x310, uint8_t) = 0x11;
+    EC(k + 0x2e8, uint64_t) = adr(g_ressources[0]), EC(k + 0x2f8, uint8_t) = 0x11, EC(k + 0x300, uint64_t) = adr(g_ressources[1]), EC(k + 0x310, uint8_t) = 0x11;
     placer_reticule();
 }
 
@@ -250,14 +265,17 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         memcpy(&de, (void *)(uintptr_t)a1, 12), memcpy(&a, (void *)(uintptr_t)(a1 + 24), 12);
         g_rayons++;
         VOIR(a0 == adr(g_vm) && g_physique_prete && fini(de) && fini(a), "rayon : physique %d", g_physique_prete);
-        VOIR(EC(a1 + 16, uint8_t) == 6 && EC(a1 + 40, uint8_t) == 6 && EC(a1 + 48, uint64_t) == 0x11110 && EC(a1 + 64, uint8_t) == 0x11 && EC(a1 + 72, uint64_t) == 0x22220 && EC(a1 + 88, uint8_t) == 0x11 &&
+        VOIR(EC(a1 + 16, uint8_t) == 6 && EC(a1 + 40, uint8_t) == 6 && EC(a1 + 48, uint64_t) == adr(g_ressources[0]) && EC(a1 + 64, uint8_t) == 0x11 && EC(a1 + 72, uint64_t) == adr(g_ressources[1]) && EC(a1 + 88, uint8_t) == 0x11 &&
              !EC(a1 + 96, uint8_t) && EC(a1 + 112, uint8_t) == 3 && !EC(a1 + 120, uint8_t) && EC(a1 + 136, uint8_t) == 3 && !EC(a1 + 144, uint8_t) && EC(a1 + 160, uint8_t) == 3, "arguments d'un rayon");
         uint64_t r[2] = {0, 1};
-        if (heurter(de, a, &ou)) memcpy(g_touche, &ou, 12), r[0] = adr(g_touche);
+        if (heurter(de, a, &ou, &g_touche[2])) memcpy(g_touche, &ou, 12), r[0] = adr(g_touche);
         rendre_valeur(c, 0x11, r, 16);
     } else if (f == kFonctions[F_RAYON_OU].adresse) {
         VOIR(EC(a1, uint64_t) == adr(g_touche) && EC(a1 + 16, uint8_t) == 0x11, "réponse d'un rayon");
         rendre_valeur(c, 6, g_touche, 12);
+    } else if (f == kFonctions[F_RAYON_QUI].adresse) {
+        VOIR(EC(a1, uint64_t) == adr(g_touche) && EC(a1 + 16, uint8_t) == 0x11, "réponse d'un rayon");
+        rendre_valeur(c, 0x12, &g_touche[2], 12);
     } else if (f == kFonctions[F_VARIABLE].adresse) {
         VOIR(a0 == EC(g_appli + 0xa20, uint64_t) && !strcmp((char *)(uintptr_t)a1, "sim.speed_factor"), "variable");
         VOIR(g_vregs[0][0] >= 0.1f && g_vregs[0][0] <= 1, "vitesse %f", g_vregs[0][0]);
@@ -640,18 +658,57 @@ static void essai_vue(void) {
     a = motif(v3(4000, 700, 0), 1, 1);
     passer(300, tenu);
     LIRE(s, g_vise);
-    VOIR(rec_vise() == fiche(a) && !s.barre && fabsf(EC(g_vaisseau_o + 0x1b0, float)) > 1, "la voie est libre : suivie");
-    mur(v3(900, 200, -3000), v3(1000, 900, 3000));
+    VOIR(rec_vise() == fiche(a) && !s.voie.barre && fabsf(EC(g_vaisseau_o + 0x1b0, float)) > 1, "la voie est libre : suivie");
+    mur(v3(900, 200, -3000), v3(1000, 3000, 3000));
     passer(200, tenu);
     LIRE(s, g_vise);
-    VOIR(rec_vise() == fiche(a) && !s.v.cachee && s.barre, "un pilier sur le chemin d'une aile : barré");
-    passer(300, tenu);
+    VOIR(rec_vise() == fiche(a) && !s.v.cachee && s.voie.barre, "un pilier sur le chemin d'une aile : barré");
+    VOIR(s.voie.detour, "il passe à côté");
+    // de tous les côtés : il ne suit plus
+    mur(v3(900, -3000, 160), v3(1000, 3000, 3000)), mur(v3(900, -3000, -3000), v3(1000, 3000, -160)), mur(v3(900, -3000, -3000), v3(1000, 60, 3000));
+    passer(400, tenu);
+    LIRE(s, g_vise);
     const float tourne = EC(g_entree_o + 0x120, float);
-    VOIR(rec_vise() == fiche(a) && fabsf(tourne) < 1, "toujours prise, mais le vaisseau n'est plus mené : %f", tourne);
+    VOIR(rec_vise() == fiche(a) && !s.voie.detour && fabsf(tourne) < 1, "toujours prise, mais le vaisseau n'est plus mené : %f", tourne);
     g_nmurs = 0;
     passer(800, tenu);
     LIRE(s, g_vise);
-    VOIR(rec_vise() == fiche(a) && !s.barre, "la voie est libre de nouveau");
+    VOIR(rec_vise() == fiche(a) && !s.voie.barre, "la voie est libre de nouveau");
+    // les rayons rencontrent aussi le corps des ennemis : le sien ne cache rien, ne barre rien, même grand
+    for (int demi = 100; demi <= 900; demi += 400)
+        for (float loin2 = 1300; loin2 < 3000; loin2 += 300) {
+            remettre();
+            g_vitesse = 0, g_corps = 1;
+            regler(R_VERROU, 1);
+            a = motif(v3(loin2 + (float)demi, 500, 0), 1, 1);
+            boite(entite_n(EC(fiche(a) + 8, uint64_t)), 0, v3(0, 0, 0), v3((float)demi, (float)demi, (float)demi));
+            passer(700, tenu);
+            LIRE(s, g_vise);
+            VOIR(rec_vise() == fiche(a) && !s.v.cachee && !s.voie.barre, "son propre corps (%d, à %.0f) : cachée %d, barré %d", demi, loin2, s.v.cachee, s.voie.barre);
+            // un autre ennemi devant : il cache, et se contourne
+            uint8_t *m = motif(v3(700, 700 * 1.4f * 500 / (loin2 + (float)demi), 0), 97, 0);
+            boite(entite_n(EC(fiche(m) + 8, uint64_t)), 0, v3(0, 0, 0), v3(60, 60, 60));
+            passer(300, tenu);
+            LIRE(s, g_vise);
+            VOIR(s.voie.barre, "un astéroïde devant : barré");
+        }
+    g_corps = 0;
+    // un mur là quand on lâche, parti quand on redemande : ce qui a été vu avant ne compte plus
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    a = motif(v3(4000, 60, 0), 1, 1), motif(v3(3500, 1200, 0), 1, 1);
+    for (int i = 0; i < 8; i++) {
+        mur(v3(2000, -200, -900), v3(2200, 200, 900));
+        passer(100 + 37 * i, tenu), passer(300, kRien);
+        VOIR(rec_vise() == 0, "lâchée");
+        g_nmurs = 0;
+        EC(g_vaisseau_o + 0x1b0, float) = 0, EC(g_entree_o + 0x118, float) = 0, placer_reticule();
+        passer(40, tenu);
+        VOIR(rec_vise() == fiche(a), "le mur n'est plus là : celle du milieu (%d)", i);
+        passer(300, kRien);
+        EC(g_vaisseau_o + 0x1b0, float) = 0, EC(g_entree_o + 0x118, float) = 0, placer_reticule();
+    }
     // les constantes du jeu ne sont pas là : comme avant, sans rayon
     remettre();
     g_vitesse = 0;
@@ -662,14 +719,24 @@ static void essai_vue(void) {
     const int avant = g_rayons;
     passer(100, tenu);
     VOIR(rec_vise() == fiche(a) && g_rayons == avant, "pas de rayon possible : prise quand même");
+    EC(g_vaisseau_o + 0x1b0, float) = 0, EC(g_entree_o + 0x118, float) = 0, g_pose[entite_n(EC(fiche(a) + 8, uint64_t))].p.y = 700;
+    passer(600, tenu);
+    VOIR(rec_vise() == fiche(a) && fabsf(EC(g_entree_o + 0x120, float)) < 0.01f, "mais le vaisseau n'est pas mené à l'aveugle : %f", EC(g_entree_o + 0x120, float));
+    // des astéroïdes ne sont pas des ennemis
+    remettre();
+    g_vitesse = 0;
+    regler(R_VERROU, 1);
+    motif(v3(3000, 500, 0), 61, 1), motif(v3(3000, -500, 0), 62, 1), a = motif(v3(5000, 1200, 0), 1, 1);
+    passer(300, tenu);
+    VOIR(rec_vise() == fiche(a), "un ennemi, plutôt que des astéroïdes");
     // tout est caché, toujours : les rayons ne disent rien de bon, on s'en passe
     remettre();
     g_vitesse = 0;
     regler(R_VERROU, 1);
     mur(v3(100, -9000, -9000), v3(150, 9000, 9000));
-    for (int i = 0; i < 50; i++) motif(v3(3000 + 50 * (float)i, 12 * (float)i - 300, 0), 1, 1);
-    passer(200, tenu);
-    VOIR(rec_vise() && g_vues.neuves < 0, "tout serait caché : les rayons sont laissés de côté");
+    for (int i = 0; i < 5; i++) motif(v3(3000 + 50 * (float)i, 120 * (float)i - 300, 0), 1, 1);
+    passer(8000, tenu);
+    VOIR(rec_vise() && g_vues.sans, "tout serait caché : les rayons sont laissés de côté");
     // un boss n'est jamais caché par lui-même, et une porte n'est pas un ennemi
     remettre();
     g_vitesse = 0;
@@ -686,6 +753,101 @@ static void essai_vue(void) {
     placer_reticule();
     passer(100, tenu);
     VOIR(rec_vise() == fiche(porte), "la porte, si le joueur la vise");
+    remettre();
+}
+// Une cible qui fuit en zigzag à travers des astéroïdes : combien en touche-t-on, selon que le vaisseau suit sans rien
+// éviter (0), suit en évitant (1), va tout droit (2) ?
+static int g_fuyard = -1;
+static uint8_t *g_fuyard_o;
+static double g_ecart_somme;
+static int g_ecart_n;
+static int traverser(int graine, int comment, int combien, float mobiles) {
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    static struct { int ent; V3 demi, v; int touche; uint8_t *o; } roches[200];
+    remettre();
+    srand((unsigned)graine);
+    regler(R_VERROU, 1), regler(R_SUIVI, comment == 2 ? 0 : 60);
+    g_fuyard_o = motif(v3(3000, 0, 0), 1, 1), g_fuyard = g_nents - 1;
+    for (int i = 0; i < combien; i++) {
+        V3 p = v3(2500 + (float)(rand() % 36000), (float)(rand() % 2400 - 1200), (float)(rand() % 1400 - 700));
+        const float d = 50 + (float)(rand() % 130);
+        roches[i].v = fois(v3((float)(rand() % 200 - 100), (float)(rand() % 200 - 100), (float)(rand() % 200 - 100)), mobiles / 100);
+        p = moins(p, fois(roches[i].v, p.x / 1200));   // sur la route quand le vaisseau y arrive
+        roches[i].o = motif(p, 97, 0), roches[i].ent = g_nents - 1, roches[i].demi = v3(d, d, d), roches[i].touche = 0;
+        boite(roches[i].ent, 0, v3(0, 0, 0), roches[i].demi);
+        if (!comment) roches[i].o[0xf4] = 0;   // invisibles pour le mod
+    }
+    int touches = 0;
+    g_ecart_somme = 0, g_ecart_n = 0;
+    for (int e = 0; e < 1800; e++) {
+        const V3 s = g_pose[g_ent_vaisseau].p;
+        const float t = (float)e / 60;
+        const V3 f = v3(s.x + 3200, 900 * sinf(0.55f * t + (float)graine), 450 * sinf(0.8f * t));
+        g_pose[g_fuyard].p = f;
+        EC(g_fuyard_o + 0x84, float) = -f.x, EC(g_fuyard_o + 0x88, float) = -f.y, EC(g_fuyard_o + 0x8c, float) = f.z;
+        for (int i = 0; i < combien; i++) {
+            V3 *p = &g_pose[roches[i].ent].p;
+            *p = plus(*p, fois(roches[i].v, 1 / 60.0f));
+            EC(roches[i].o + 0x84, float) = -p->x, EC(roches[i].o + 0x88, float) = -p->y, EC(roches[i].o + 0x8c, float) = p->z;
+            const V3 d = moins(s, *p);
+            if (!roches[i].touche && fabsf(d.x) < roches[i].demi.x + 50 && fabsf(d.y) < roches[i].demi.y + 50 && fabsf(d.z) < roches[i].demi.z + 30) roches[i].touche = 1, touches++;
+        }
+        passer(17, tenu);
+        const Verrou v = verrou();
+        if (v.actif) g_ecart_somme += v.angle, g_ecart_n++;
+    }
+    regler(R_SUIVI, 60);
+    return touches;
+}
+// Un canyon, son sol, des arches ; la cible file de l'un à l'autre bord, au ras des parois ou du sol, à cette distance.
+static void essai_canyon(void) {
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    for (int cas = 0; cas < 12; cas++) {
+        remettre();
+        regler(R_VERROU, 1);
+        const float loin = cas % 3 == 0 ? 950 : cas % 3 == 1 ? 1700 : 3200;
+        g_fuyard_o = motif(v3(loin, 0, 0), 1, 1), g_fuyard = g_nents - 1;
+        mur(v3(-9000, 420, -5000), v3(90000, 3000, 5000)), mur(v3(-9000, -3000, -5000), v3(90000, -420, 5000)), mur(v3(-9000, -3000, -5000), v3(90000, 3000, -300));
+        if (cas >= 6)   // des piliers et une arche
+            mur(v3(6000, 60, -300), v3(6300, 420, 5000)), mur(v3(14000, -420, -300), v3(14300, -60, 5000)), mur(v3(22000, -420, 160), v3(22400, 420, 5000)), mur(v3(29000, 100, -300), v3(29300, 420, 5000));
+        float bord = 0, bas = 0;
+        int dedans = 0, menees = 0, lachee = 0, contact = 0, seul = 0;   // lâchée depuis une seconde : le joueur est seul à mener
+        for (int e = 0; e < 1800; e++) {
+            const V3 s = g_pose[g_ent_vaisseau].p;
+            const float t = (float)e / 60;
+            const V3 f = v3(s.x + loin, 390 * sinf(1.1f * t + (float)cas), -120 + 150 * sinf(0.7f * t));
+            g_pose[g_fuyard].p = f;
+            EC(g_fuyard_o + 0x84, float) = -f.x, EC(g_fuyard_o + 0x88, float) = -f.y, EC(g_fuyard_o + 0x8c, float) = f.z;
+            bord = fmaxf(bord, fabsf(s.y)), bas = fminf(bas, s.z);
+            const int avant = contact;
+            if (!avant) seul = lachee >= 60;
+            lachee = verrou().actif ? 0 : lachee + 1, contact = 0;
+            for (int m = 0; m < g_nmurs; m++)
+                contact |= s.x > g_murs[m].a.x - 40 && s.x < g_murs[m].b.x + 40 && s.y > g_murs[m].a.y - 40 && s.y < g_murs[m].b.y + 40 && s.z > g_murs[m].a.z - 20 && s.z < g_murs[m].b.z + 20;
+            dedans += contact && !seul;
+            passer(17, tenu);
+            if (getenv("CANYON") && atoi(getenv("CANYON")) == cas && e % 6 == 0) {
+                Vise q;
+                LIRE(q, g_vise);
+                printf("%5d x %.0f y %.0f z %.0f lacet %.1f cible y %.0f z %.0f barre %d detour %d cachée %d actif %d stick %.0f %.0f\n", e, s.x, s.y, s.z, EC(g_vaisseau_o + 0x1b0, float), f.y, f.z, q.voie.barre, q.voie.detour, q.v.cachee, q.v.actif, EC(g_entree_o + 0x120, float), EC(g_entree_o + 0x124, float));
+            }
+            menees += fabsf(EC(g_entree_o + 0x120, float)) > 1;
+        }
+        printf("canyon %d (cible à %.0f) : jusqu'à %.0f du milieu (paroi à 420), au plus bas %.0f (sol à -300), %d étapes dans un mur, mené %d %% du temps\n", cas, loin, bord, bas, dedans, menees / 18);
+        VOIR(!dedans, "canyon %d : dans un mur pendant %d étapes", cas, dedans);
+    }
+    remettre();
+}
+static void essai_champ(void) {
+    for (int mobiles = 0; mobiles <= 300; mobiles += 300) {
+        int total[3] = {0};
+        double ecart[3] = {0};
+        for (int graine = 1; graine <= 12; graine++)
+            for (int k = 0; k < 3; k++) total[k] += traverser(graine, k, 150, (float)mobiles), ecart[k] += g_ecart_n ? g_ecart_somme / g_ecart_n : 90;
+        printf("astéroïdes (vitesse %d) : %d touchés en suivant sans éviter, %d en suivant, %d tout droit ; écart moyen %.1f, %.1f, %.1f degrés\n", mobiles, total[0], total[1], total[2],
+               ecart[0] / 12, ecart[1] / 12, ecart[2] / 12);
+        VOIR(total[1] * 3 <= total[0] && total[1] <= total[2], "éviter : %d au lieu de %d (%d tout droit)", total[1], total[0], total[2]);
+    }
     remettre();
 }
 static void essai_automatique(void) {
@@ -1176,6 +1338,8 @@ int main(int n, char **v) {
     essai_eteint();
     essai_verrou();
     essai_vue();
+    essai_canyon();
+    essai_champ();
     essai_automatique();
     essai_tirs();
     essai_boss();

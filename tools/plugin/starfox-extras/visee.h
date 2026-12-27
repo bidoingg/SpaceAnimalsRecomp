@@ -78,6 +78,8 @@ typedef struct {
     int rails;      // 1 : sur un trajet, 0 : en zone ouverte
     int fige;       // looping, demi-tour : l'axe balaie le ciel, la cible n'est pas perdue pour autant
     int morte;      // l'ennemi verrouillé n'existe plus : inutile d'attendre qu'il reparaisse
+    int glisse;     // l'Arwing sur ses rails : il va plus de côté que son angle ne le dit
+    V3 rail;        // la direction de ces rails
 } Axe;
 
 typedef struct {
@@ -367,6 +369,42 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     *sy = borne(e->jy + w * ay, -60, 60);
     return 1;
 }
+
+// ------------------------------------------------------------------------------------------------------------- la voie libre
+
+// Suivre une cible ne doit jamais mener dans une mine, un astéroïde, un débris : chacun est une boîte, qui bouge.
+typedef struct { V3 p, demi, v; Q4 q; } Bloc;   // son centre, sa demi-taille dans son repère q, sa vitesse (unités par seconde)
+#define LARGEUR 100.0f                          // du vaisseau, de son centre au bout d'une aile, et un peu plus
+
+// Le vaisseau, parti de `de` tout droit vers `a` en `duree` secondes, passe-t-il dans ce bloc ? Rend quand, de 0 à 1 ; 2 : non.
+static float heurte(const Bloc *b, V3 de, V3 a, float duree) {
+    const Q4 inverse = {-b->q.x, -b->q.y, -b->q.z, b->q.w};
+    const V3 o = q_tourner(inverse, moins(de, b->p)), d = q_tourner(inverse, moins(moins(a, de), fois(b->v, duree)));
+    const float oo[3] = {o.x, o.y, o.z}, dd[3] = {d.x, d.y, d.z}, m[3] = {b->demi.x + LARGEUR, b->demi.y + LARGEUR, b->demi.z + LARGEUR};
+    float t0 = 0, t1 = 1;
+    int dedans = 1;
+    for (int i = 0; i < 3; i++) {
+        dedans = dedans && fabsf(oo[i]) < m[i];
+        if (fabsf(dd[i]) < 1e-4f) {
+            if (fabsf(oo[i]) >= m[i]) return 2;
+            continue;
+        }
+        const float u = (-m[i] - oo[i]) / dd[i], w = (m[i] - oo[i]) / dd[i];
+        t0 = fmaxf(t0, fminf(u, w)), t1 = fminf(t1, fmaxf(u, w));
+    }
+    if (dedans) return scalaire(o, d) < 0 ? 0 : 2;   // déjà contre lui : s'en éloigne-t-il ?
+    return t0 <= t1 ? t0 : 2;
+}
+static inline V3 vers(float lacet, float tangage) {   // l'inverse de lacet_de et tangage_de
+    return v3(cosf(tangage / DEG) * cosf(lacet / DEG), cosf(tangage / DEG) * sinf(lacet / DEG), sinf(tangage / DEG));
+}
+// Les détours essayés quand la voie est prise, en degrés à côté de la cible
+static const float kDetours[][2] = {{6, 0}, {-6, 0}, {0, 6}, {0, -6}, {12, 0}, {-12, 0}, {0, 12}, {9, 9}, {-9, 9}, {0, -12}, {18, 0}, {-18, 0}, {0, 18}, {14, 14}, {-14, 14}, {26, 0}, {-26, 0}, {0, 26}, {0, -20}, {34, 0}, {-34, 0}};
+enum { DETOURS = sizeof kDetours / sizeof *kDetours };
+typedef struct {
+    int barre;       // étapes : quelque chose est sur la voie de la cible, ou vient de l'être ; le vaisseau ne la suit plus
+    int detour;      // il passe à côté : lequel, plus un ; 0 : aucun ne convient, il attend
+} Voie;
 
 // ------------------------------------------------------------------------------------------------------------ le ralenti
 

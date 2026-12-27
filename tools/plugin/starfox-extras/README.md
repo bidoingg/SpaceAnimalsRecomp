@@ -67,9 +67,14 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
   still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
   at the ship, the ship is led past it, not into it.
 - an enemy behind a wall or a hill is not picked. That is the game's own test, the ray it casts before a charged shot locks on.
-  When a pillar passes in front of the locked enemy the lock holds for 40 steps, but the ship stops following. It also stops
-  when a wall, an arch or a rock is on the way to the target, about a second ahead: that is the moment to steer. A boss is
-  never hidden, since it could be hidden by itself. If the ray says that everything is hidden, the mod does without it.
+  When a pillar passes in front of the locked enemy the lock holds for 40 steps. A boss is never hidden, since it could be
+  hidden by itself. If rays say that everything is hidden, the mod does without them.
+- following never steers into things. At each step the mod looks a bit more than a second of flight ahead, along the way the
+  ship would take: five rays (middle, both wings, top, belly) for walls, arches, rocks and the ground, and the boxes of all
+  loose objects nearby with their speed for mines, asteroids, debris and other enemies. If something is there, the ship is led
+  past it on the side that is free, and if no side is, the mod lets go. Where rays can't be cast, the lock works but the ship
+  is not steered. The player's stick always wins.
+- asteroids and door latches are only picked when the player presses right on one and no enemy is near.
 - the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
   shots and bombs know how to home: they get the target itself.
 - ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.
