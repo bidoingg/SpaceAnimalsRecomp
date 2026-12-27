@@ -100,26 +100,26 @@ static void verifier_panneaux(SarCpu *c, uint64_t vm, int caches, uint64_t ns) {
     quand = 0;
 }
 
-// Les messages de l'équipe s'affichent là où est l'écran du milieu. 1 : un message est montré, ou on ne sait pas.
+// Les messages de l'équipe s'affichent là où est l'écran du milieu. Leur fenêtre n'existe que le temps d'un message ; 1 : elle est montrée.
 static int radio(SarCpu *c, uint64_t vm, uint64_t ns) {
     static struct { uint64_t f; int32_t gen; } vus[4];
     static uint64_t cherche;
     static int n;
-    int bons = 0, dit = 0;
-    for (int i = 0; i < n; i++) {
-        const uint64_t o = objet_de(vus[i].f, vus[i].gen);
-        if (est_type(o, 0xfcf971bau)) bons++, dit |= lire_o(o + 0x173) & 1;
-    }
-    if ((!bons || bons < n) && ns - cherche > 1000000000u) {
+    for (;;) {
+        int bons = 0, dit = 0;
+        for (int i = 0; i < n; i++) {
+            const uint64_t o = objet_de(vus[i].f, vus[i].gen);
+            if (est_type(o, 0xfcf971bau)) bons++, dit |= lire_o(o + 0x173) & 1;
+        }
+        if ((bons && bons == n) || ns - cherche <= 200000000u) return dit;
         uint64_t f[4];
         const int m = requete(c, vm, 0xfcf971bau, 0xc1d8be1, 0, f, 4);
         cherche = ns, n = 0;
         for (int i = 0; i < m; i++)
             if (bonne(f[i])) vus[n].f = f[i], vus[n].gen = lire_i(f[i] + 0x40), n++;
         static int dites;
-        if (g_trace && dites < 20) dites++, api->log("cockpit: %d message windows found", n);
+        if (g_trace && n && dites < 20) dites++, api->log("cockpit: %d message windows found", n);
     }
-    return !bons || dit;
 }
 
 // ---------------------------------------------------------------------------------------------------------------- le radar
@@ -606,6 +606,10 @@ static void ecrire_booleen(SarCpu *c, uint64_t vm, const Valeur *m, int p, int o
     const Valeur v = valeur(3, &oui, 1);
     ecrire(c, vm, m, p, &v);
 }
+static void ecrire_niveau(SarCpu *c, uint64_t vm, const Valeur *m, int32_t n) {
+    const Valeur v = valeur(1, &n, 4);
+    ecrire(c, vm, m, P_NIVEAU, &v);
+}
 static void ecrire_pivot(SarCpu *c, uint64_t vm, const Valeur *m, V3 p) {
     const Valeur v = valeur(6, &p, sizeof p);
     ecrire(c, vm, m, P_PIVOT, &v);
@@ -675,10 +679,11 @@ static void sur_modeles(SarCpu *c) {
             pivot = v3(1, 0, 1.8f + h);
             ecrire_pivot(c, vm, &m[0], plus(pivot, tonneau)), ecrire_booleen(c, vm, &m[0], P_A_PIVOT, 1);
             ecrire_booleen(c, vm, &m[0], P_VISIBLE, 1), ecrire_booleen(c, vm, &m[1], P_VISIBLE, 0);
+            ecrire_niveau(c, vm, &m[0], 0);   // le plus fin : les autres n'ont pas d'intérieur, et le jeu en prend un quand il vole
             atomic_store(&g_fiche_corps, jeton(fiche_du(&m[0])));
             echange = 1;
         } else if (echange) {   // le jeu a déjà choisi le modèle à montrer
-            ecrire_pivot(c, vm, &m[0], v3(0, 0, 0)), ecrire_booleen(c, vm, &m[0], P_A_PIVOT, 0);
+            ecrire_pivot(c, vm, &m[0], v3(0, 0, 0)), ecrire_booleen(c, vm, &m[0], P_A_PIVOT, 0), ecrire_niveau(c, vm, &m[0], -1);
             atomic_store(&g_fiche_corps, 0);
             echange = 0;
         }
@@ -694,7 +699,7 @@ static void sur_modeles(SarCpu *c) {
                 const V3 p = lire_v(o + 0xd8), e = interieur && vu ? tonneau : v3(0, 0, 0);
                 V3 ou = v3(0, 0, 0);
                 position(c, vm, entite_de(fiche_du(&m[0])), &ou);
-                api->log("cockpit model: shown %d, raised %.1f, detailed %d; its pivot (%.2f, %.2f, %.2f), the body off by (%.2f, %.2f, %.2f), read %.1f ms before, ship at (%.0f, %.0f, %.0f)", vu, h, echange, p.x, p.y, p.z, e.x, e.y, e.z, vieux, ou.x, ou.y, ou.z);
+                api->log("cockpit model: shown %d, raised %.1f, detailed %d (level %d); its pivot (%.2f, %.2f, %.2f), the body off by (%.2f, %.2f, %.2f), read %.1f ms before, ship at (%.0f, %.0f, %.0f)", vu, h, echange, lire_i(objet_du(&m[0]) + 0x48), p.x, p.y, p.z, e.x, e.y, e.z, vieux, ou.x, ou.y, ou.z);
                 dernier = ns;
             }
         }

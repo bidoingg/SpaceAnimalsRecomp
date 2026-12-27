@@ -321,7 +321,7 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_EVENEMENT] = {0xb72fbc0, {0xd503237f, 0xd10183ff, 0xa9037bfd, 0xa90457f6}},  // component.queue_event
 };
 // Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
-enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE, P_VISIBLE, P_PIVOT, P_A_PIVOT, P_OEIL, P_OEIL_Q };
+enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE, P_VISIBLE, P_PIVOT, P_A_PIVOT, P_NIVEAU, P_OEIL, P_OEIL_Q };
 static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_ENNEMIS] = {0xc0520d7, 0x20340d},      // enemies_killed (entier)
     [P_VAISSEAU] = {0xc1e665e, 0x240680b},    // vehicle_state (composant)
@@ -335,6 +335,7 @@ static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_VISIBLE] = {0xc121516, 0x601c07},      // visible (booléen)
     [P_PIVOT] = {0xc105c82, 0xc0a016},        // pivot_position (vec3)
     [P_A_PIVOT] = {0xc121516, 0x602510},      // has_pivot_transform (booléen ; ce nom n'est pas dans main, et il ne sert qu'aux erreurs)
+    [P_NIVEAU] = {0xc0f6b61, 0x201004},       // force_lod_level (entier ; -1 : le jeu choisit)
     // de la caméra de l'Arwing (cockpit.h) ; leurs noms non plus :
     [P_OEIL] = {0xc121516, 0xc07010},         // le vaisseau dans le décor, d'où elle se place (vec3, +0xa8) : l'œil du pilote est à (-45.5, 0, 10) de là
     [P_OEIL_Q] = {0xc121516, 0xe15426},       // sa rotation (vec4, +0x18c)

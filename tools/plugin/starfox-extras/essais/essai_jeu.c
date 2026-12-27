@@ -202,7 +202,7 @@ static uint64_t vivant(uint64_t v) {
     return f && EC(f + 0x40, int32_t) == EC(v + 8, int32_t) && EC(f + 0x44, int32_t) == -1 ? f : 0;
 }
 static const struct { uint32_t cle, ou; uint8_t type, n; } kEcrits[] = {   // les propriétés que le greffon écrit
-    {0xa0e837, 0x120, 5, 8}, {0xa0e036, 0x118, 5, 8}, {0x240a80f, 0xe0, 0x12, 24}, {0x601c07, 0x54, 3, 1}, {0xc0a016, 0xd8, 6, 12}, {0x602510, 0x5d, 3, 1}};
+    {0xa0e837, 0x120, 5, 8}, {0xa0e036, 0x118, 5, 8}, {0x240a80f, 0xe0, 0x12, 24}, {0x601c07, 0x54, 3, 1}, {0xc0a016, 0xd8, 6, 12}, {0x602510, 0x5d, 3, 1}, {0x201004, 0x48, 1, 4}};
 static uint32_t champ_ecrit(uint64_t cle) {
     for (size_t i = 0; i < sizeof kEcrits / sizeof *kEcrits; i++)
         if (kEcrits[i].cle == cle) return (uint32_t)i;

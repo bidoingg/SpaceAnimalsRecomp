@@ -53,7 +53,7 @@ static void dedans(void) {
     EC(g_lentille_o + 0x44, float) = 45, g_lentille_o[0x60] = g_lentille_o[0x70] = 1, poser_v(g_lentille_o + 0x74, v3(-45.5f, 0, 10));
     // les modèles
     g_corps_o = composant(g_ent_modele, type_de(0xa4714d, "arwing_model", 0, NULL)), g_verriere_o = composant(g_ent_modele, type_de(0xc0c4b17, "arwing_relative_cockpit", 0, NULL));
-    refer(g_vaisseau_o + 0x298, g_corps_o);
+    refer(g_vaisseau_o + 0x298, g_corps_o), EC(g_corps_o + 0x48, int32_t) = -1;
     poser_v(g_verriere_o + 0xd8, v3(1, 0, 0)), g_verriere_o[0x54] = 1;
     g_choix_o = simple(0xc401, "arwing_reflect_cockpit");
     uint8_t *modeles[2] = {g_corps_o, g_verriere_o};
@@ -187,10 +187,18 @@ static void essai_valeurs(void) {
     VOIR(instruments().radio, "sa fenêtre se referme");
     passer(500, kRien);
     VOIR(!instruments().radio, "plus de message");
-    EC(fiche(g_radio_o) + 0x44, int32_t) = 5;   // l'objet n'est plus là
+    g_radio_o[0x173] = 1;
+    passer(100, kRien);
+    EC(fiche(g_radio_o) + 0x44, int32_t) = 5;   // sa fenêtre n'est plus là : c'est ainsi que le jeu finit un message
     EC(fiche(g_radio_o) + 0x40, int32_t) += 77;
-    passer(300, kRien);
-    VOIR(instruments().radio, "sans savoir : rien au milieu");
+    passer(250, kRien);
+    VOIR(instruments().radio, "elle se referme");
+    passer(500, kRien);
+    VOIR(!instruments().radio, "plus de fenêtre, plus de message");
+    g_radio_o = simple(0xfcf971ba, "comms"), g_radio_o[0x173] = 1;
+    passer(260, kRien);
+    VOIR(instruments().radio, "une nouvelle fenêtre");
+    g_radio_o[0x173] = 0;
     g_pause = 1;
     passer(500, kRien);
     ecran();
@@ -497,6 +505,7 @@ static void essai_modeles(void) {
     regler(R_HAUSSE, 1), regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f && fabsf(pivot_de(g_corps_o).x - 1) < 0.01f, "l'intérieur du vaisseau : pivot (%f, %f, %f)", pivot_de(g_corps_o).x, pivot_de(g_corps_o).y, pivot_de(g_corps_o).z);
+    VOIR(EC(g_corps_o + 0x48, int32_t) == 0, "le niveau le plus fin");
     VOIR(g_modele.corps && fabsf(g_modele.pivot.z - 2.7f) < 1e-5f && lumieres_n(g_corps_o) == 18 && lumiere_dite(g_corps_o, "veh_cin_arwing_glass opacity", 0, 0), "ses écrans et sa verrière : %d", lumieres_n(g_corps_o));
     g_pause = 1;
     etapes_cockpit(10, kRien);
@@ -523,7 +532,7 @@ static void essai_modeles(void) {
     // dehors : tout est rendu
     EC(g_etat_o + 0x7c, int32_t) = 0;
     etapes_cockpit(2, kRien);
-    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && !g_corps_o[0x5d] && norme(pivot_de(g_corps_o)) == 0 && norme(moins(pivot_de(g_verriere_o), v3(1, 0, 0))) == 0, "dehors : les modèles du jeu, à leur place");
+    VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && !g_corps_o[0x5d] && norme(pivot_de(g_corps_o)) == 0 && norme(moins(pivot_de(g_verriere_o), v3(1, 0, 0))) == 0 && EC(g_corps_o + 0x48, int32_t) == -1, "dehors : les modèles du jeu, à leur place");
     VOIR(!lumieres_n(g_corps_o) && !lumieres_n(g_verriere_o), "et leurs lumières : %d %d", lumieres_n(g_corps_o), lumieres_n(g_verriere_o));
     // dedans de nouveau, puis l'option coupée en vol
     EC(g_etat_o + 0x7c, int32_t) = 1;
