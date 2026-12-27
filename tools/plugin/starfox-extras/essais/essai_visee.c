@@ -1,0 +1,292 @@
+// essai_visee.c : visee.h seul, sans le jeu. Les véhicules y sont simulés d'après les équations lues dans les scripts.
+//   gcc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -o essai_visee essai_visee.c -lm && ./essai_visee
+#include "../visee.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static int g_faits, g_rates;
+#define VOIR(ok, ...) do { g_faits++; if (!(ok)) { g_rates++; printf("RATÉ %s:%d : ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static float hasard(float a, float b) { return a + (b - a) * (float)rand() / (float)RAND_MAX; }
+static Q4 q_vers(V3 d, float roulis) {   // le quaternion d'un tir vers d, tourné de ce roulis autour de lui
+    d = unitaire(d);
+    const V3 z = fabsf(d.z) > 0.99f ? v3(0, 1, 0) : v3(0, 0, 1);
+    const V3 x = fois(d, -1), y = unitaire(vectoriel(z, x)), h = vectoriel(x, y);
+    // matrice (x, y, h) en colonnes -> quaternion
+    const float m00 = x.x, m10 = x.y, m20 = x.z, m01 = y.x, m11 = y.y, m21 = y.z, m02 = h.x, m12 = h.y, m22 = h.z, t = m00 + m11 + m22;
+    Q4 q;
+    if (t > 0) { const float s = sqrtf(t + 1) * 2; q = (Q4){(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s}; }
+    else if (m00 > m11 && m00 > m22) { const float s = sqrtf(1 + m00 - m11 - m22) * 2; q = (Q4){0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s}; }
+    else if (m11 > m22) { const float s = sqrtf(1 + m11 - m00 - m22) * 2; q = (Q4){(m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s}; }
+    else { const float s = sqrtf(1 + m22 - m00 - m11) * 2; q = (Q4){(m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s}; }
+    const float a = roulis / DEG * 0.5f;
+    return q_fois((Q4){d.x * sinf(a), d.y * sinf(a), d.z * sinf(a), cosf(a)}, q);
+}
+
+static void essai_tirs(void) {
+    float angle;
+    for (int i = 0; i < 20000; i++) {
+        const V3 d = v3(hasard(-1, 1), hasard(-1, 1), hasard(-1, 1));
+        if (norme(d) < 0.1f) continue;
+        Q4 q = q_vers(d, hasard(-180, 180));
+        VOIR(ecart_angle(q_avant(q), d) < 0.1f, "le quaternion d'essai est faux : %f", ecart_angle(q_avant(q), d));
+        const V3 de = v3(hasard(-1e4f, 1e4f), hasard(-700, 700), hasard(-700, 700));
+        const V3 biais = fois(v3(hasard(-1, 1), hasard(-1, 1), hasard(-1, 1)), 0.4f), vers = plus(de, fois(unitaire(plus(unitaire(d), biais)), hasard(100, 9000)));
+        const Q4 avant = q;
+        const float a = ecart_angle(moins(vers, de), d);
+        const int fait = flechir(&q, de, vers, 10, &angle);
+        VOIR(fait == (a <= 10) || fabsf(a - 10) < 0.05f, "angle %f, fait %d", a, fait);
+        if (!fait) VOIR(!memcmp(&q, &avant, sizeof q), "un tir laissé a changé");
+        else {
+            VOIR(ecart_angle(q_avant(q), moins(vers, de)) < 0.1f, "le tir part à %f degrés de la cible", ecart_angle(q_avant(q), moins(vers, de)));
+            VOIR(fabsf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1) < 1e-3f, "quaternion non unitaire");
+            const V3 h0 = q_tourner(avant, v3(0, 0, 1)), h1 = q_tourner(q, v3(0, 0, 1));
+            VOIR(ecart_angle(h0, h1) < a + 0.2f, "le roulis a tourné de %f pour un écart de %f", ecart_angle(h0, h1), a);
+        }
+    }
+    Q4 droit = q_vers(v3(1, 0, 0), 0);   // tout droit, le cas de tous les jours
+    VOIR(flechir(&droit, v3(0, 0, 0), v3(3000, 0, 0), 10, &angle) && angle < 0.05f && isfinite(droit.w), "tout droit");
+    Q4 nul = {0, 0, 0, 0}, sale = {NAN, 0, 0, 1};
+    VOIR(!flechir(&nul, v3(0, 0, 0), v3(3000, 0, 0), 180, &angle), "quaternion nul");
+    VOIR(!flechir(&sale, v3(0, 0, 0), v3(3000, 0, 0), 180, &angle), "quaternion NaN");
+    droit = q_vers(v3(1, 0, 0), 0);
+    VOIR(!flechir(&droit, v3(0, 0, 0), v3(NAN, 0, 0), 180, &angle), "cible NaN");
+
+    // une cible qui file : le tir doit tomber dessus
+    for (int i = 0; i < 2000; i++) {
+        const V3 p = v3(hasard(1000, 5000), hasard(-2000, 2000), hasard(-600, 600)), v = v3(hasard(-1500, 1500), hasard(-1500, 1500), hasard(-500, 500));
+        const V3 ou = interception(v3(0, 0, 0), p, v, LASER_VITESSE, LASER_BOITE);
+        const float t = fmaxf(0, norme(ou) - LASER_BOITE) / LASER_VITESSE;
+        VOIR(norme(moins(ou, plus(p, fois(v, t)))) < 6, "le tir passe à %f", norme(moins(ou, plus(p, fois(v, t)))));
+    }
+}
+
+static Candidat cible(int id, float lacet, float tangage, float dist) {
+    const float l = lacet / DEG, t = tangage / DEG;
+    return (Candidat){.cle = {0x10000ull + (uint64_t)id * 8, 1, -1}, .p = v3(dist * cosf(t) * cosf(l), dist * cosf(t) * sinf(l), dist * sinf(t)), .rayon = 80};
+}
+static void essai_verrou(void) {
+    Axe a = {.o = v3(0, 0, 0), .d = v3(1, 0, 0), .portee = 9000, .rails = 1};
+    Candidat c[8] = {cible(1, 20, 0, 3000), cible(2, 4, 1, 3000), cible(3, -9, 0, 2500), cible(4, -25, 5, 4000), cible(5, 170, 0, 1000)};
+    Verrou v = {0};
+    VOIR(verrou_avancer(&v, &a, c, 5, 0, 0, 0) == V_RIEN && !v.actif, "rien demandé");
+    VOIR(verrou_avancer(&v, &a, c, 5, 1, 0, 0) == V_PRIS && v.cle.rec == c[1].cle.rec, "la plus proche du réticule");
+    // à droite (sens 1) : la 3, puis la 4, puis retour par l'autre bord ; jamais celle de derrière
+    const int suite[] = {3, 4, 1, 2, 3};
+    for (int i = 0; i < 5; i++) {
+        VOIR(verrou_avancer(&v, &a, c, 5, 1, 0, 1) == V_CHANGE && v.cle.rec == 0x10000ull + (uint64_t)suite[i] * 8, "à droite, étape %d : %llu", i, (unsigned long long)(v.cle.rec - 0x10000) / 8);
+        VOIR(verrou_avancer(&v, &a, c, 5, 1, 0, 0) == V_RIEN, "elle reste");
+    }
+    VOIR(verrou_avancer(&v, &a, c, 5, 1, 0, -1) == V_CHANGE && v.cle.rec == c[1].cle.rec, "à gauche");
+    // elle disparaît : gardée un instant, puis une autre
+    Candidat reste[4] = {c[0], c[2], c[3], c[4]};
+    int pas = 0, fait = 0;
+    while (pas < 60 && !(fait = verrou_avancer(&v, &a, reste, 4, 1, 0, 0))) pas++;
+    VOIR(fait == V_CHANGE && pas >= 6 && pas < 12 && v.cle.rec == c[2].cle.rec, "remplacée après %d étapes par %llu", pas, (unsigned long long)(v.cle.rec - 0x10000) / 8);
+    pas = 0;
+    while (pas < 60 && !(fait = verrou_avancer(&v, &a, NULL, 0, 1, 0, 0))) pas++;
+    VOIR(fait == V_LACHE && !v.actif && pas < 40, "plus rien : lâchée après %d", pas);
+    VOIR(verrou_avancer(&v, &a, NULL, 0, 1, 0, 0) == V_RIEN, "rien à prendre");
+    // dépassée sur les rails : lâchée tout de suite ; en zone ouverte, gardée
+    for (int rails = 0; rails < 2; rails++) {
+        a.rails = rails;
+        v = (Verrou){0};
+        verrou_avancer(&v, &a, c + 1, 1, 1, 0, 0);
+        Candidat derriere = c[1];
+        derriere.p = v3(-500, 100, 0);
+        fait = 0;
+        for (pas = 0; pas < 60 && !fait; pas++) fait = verrou_avancer(&v, &a, &derriere, 1, 1, 0, 0);
+        VOIR(rails ? fait == V_LACHE && pas <= 2 : !fait && v.actif, "derrière, rails %d : %d après %d", rails, fait, pas);
+    }
+    // les parties d'un même ennemi : celle qui se referme laisse la place à une ouverte, sinon elle reste, grise
+    a.rails = 1;
+    Candidat b[3] = {cible(9, 0, 0, 3000), cible(9, 5, 0, 3000), cible(9, -5, 0, 3000)};
+    for (int i = 0; i < 3; i++) b[i].cle.partie = i, b[i].vie = 40;
+    v = (Verrou){0};
+    verrou_avancer(&v, &a, b, 3, 1, 0, 0);
+    VOIR(v.cle.partie == 0 && v.vie == 40 && v.vie_max == 40, "partie 0, vie %d/%d", v.vie, v.vie_max);
+    b[0].ferme = 1, b[0].malus = 1.5f, b[0].vie = 20;
+    VOIR(verrou_avancer(&v, &a, b, 3, 1, 0, 0) == V_CHANGE && v.cle.partie != 0, "refermée");
+    b[1].ferme = b[2].ferme = 1, b[1].malus = b[2].malus = 1.5f;
+    const int p = v.cle.partie;
+    for (int i = 0; i < 100; i++) VOIR(verrou_avancer(&v, &a, b, 3, 1, 0, 0) == V_RIEN && v.cle.partie == p && v.ferme, "toutes fermées : elle reste");
+    // le mode automatique change d'avis, sans clignoter
+    v = (Verrou){0};
+    Candidat d[2] = {cible(1, 3, 0, 3000), cible(2, -3.5f, 0, 3000)};
+    verrou_avancer(&v, &a, d, 2, 1, 1, 0);
+    int changes = 0;
+    for (int i = 0; i < 300; i++) {
+        a.d = unitaire(v3(1, 0.02f * sinf((float)i * 0.2f), 0));
+        changes += verrou_avancer(&v, &a, d, 2, 1, 1, 0) == V_CHANGE;
+    }
+    VOIR(changes <= 1, "deux voisines, le réticule tremble : %d changements", changes);
+    a.d = unitaire(v3(1, -0.075f, 0));
+    for (int i = 0; i < 30; i++) verrou_avancer(&v, &a, d, 2, 1, 1, 0);
+    VOIR(v.cle.rec == d[1].cle.rec, "l'autre, une fois qu'on la vise");
+    // du hasard : jamais de plantage, jamais une cible hors de portée prise
+    for (int k = 0; k < 20000; k++) {
+        Candidat h[12];
+        const int n = rand() % 13;
+        for (int i = 0; i < n; i++) h[i] = cible(rand() % 9, hasard(-180, 180), hasard(-89, 89), hasard(10, 15000)), h[i].cle.partie = rand() % 3 - 1, h[i].ferme = rand() % 4 == 0;
+        a.rails = rand() & 1, a.fige = rand() % 5 == 0;
+        a.d = unitaire(v3(hasard(-1, 1), hasard(-1, 1), hasard(-0.5f, 0.5f)));
+        fait = verrou_avancer(&v, &a, h, n, rand() % 20 != 0, rand() & 1, rand() % 3 - 1);
+        VOIR((fait != V_PRIS && fait != V_CHANGE) || (v.actif && v.dist <= a.portee * 1.001f), "prise à %f", v.dist);
+        VOIR(fini(v.p) && fini(v.v), "position infinie");
+    }
+}
+
+// Les véhicules, une étape chacun (équations des scripts, notes « steering »)
+typedef struct { int genre, libre; V3 pos; float t, l, rt, rl, taux, z, zad, y, yad, tour_l, tour_t, avance; } Nef;
+static float cran(float v, float m) { return borne(v, -m, m); }
+static void avancer(Nef *n, float X, float Y) {
+    const float dt = ETAPE;
+    if (n->genre == ARWING) {
+        n->l += 30 * dt * cran(0.1f * (-0.68f * X - n->l), 2.3f), n->t += 30 * dt * cran(0.1f * (-0.68f * Y - n->t), 2.3f);
+        if (n->libre) n->taux += 30 * dt * cran(0.1f * (1.35f * n->l - n->taux), 36), n->rl = replier(n->rl + n->taux * dt);
+    } else if (n->genre == BLUE_MARINE) {
+        n->z += 20 * dt * cran(0.7f * X - n->z, 10), n->zad += 20 * dt * cran(0.5f * (n->z - n->zad), 5), n->l += 20 * dt * cran(0.1f * (-n->zad - n->l), 3);
+        n->y += 20 * dt * cran(0.7f * Y - n->y, 6), n->yad += 20 * dt * cran(0.1f * (-n->y - n->yad), 2.5f), n->t += 20 * dt * cran(0.2f * (0.98f * n->yad - n->t), 3);
+    } else {
+        const float mx = X / 60, my = Y / 60;
+        n->l += 30 * dt * cran(0.1f * (-0.78f * X - n->l), 2.25f);
+        n->tour_l += 30 * dt * cran(0.1f * (-15 * mx - n->tour_l), 10), n->tour_t += 30 * dt * cran(0.1f * (5 - 25 * my - n->tour_t), 5);
+    }
+    const float l = (n->rl + n->l) / DEG, t = (n->rt + n->t) / DEG;
+    n->pos = plus(n->pos, fois(v3(cosf(t) * cosf(l), 1.4f * cosf(t) * sinf(l), n->genre == LANDMASTER ? 0 : 1.4f * sinf(t)), n->avance * dt));
+    if (!n->libre) n->pos.y = cran(n->pos.y, 700), n->pos.z = cran(n->pos.z, 680);
+}
+static V3 ligne(const Nef *n) {
+    const float l = (n->rl + n->l + (n->genre == LANDMASTER ? n->tour_l : 0)) / DEG, t = (n->genre == LANDMASTER ? n->tour_t : n->rt + n->t) / DEG;
+    return v3(cosf(t) * cosf(l), cosf(t) * sinf(l), sinf(t));
+}
+static Vol vol(const Nef *n, float jx, float jy) {
+    return (Vol){.genre = n->genre, .libre = n->libre, .pos = n->pos, .axe = ligne(n), .tangage = n->t, .lacet = n->l, .rail_tangage = n->rt, .rail_lacet = n->rl, .jx = jx, .jy = jy};
+}
+static void essai_suivi(void) {
+    static const char *const noms[] = {"Arwing", "Landmaster", "Blue Marine"};
+    for (int genre = 0; genre < 4; genre++) {   // 3 : l'Arwing en zone ouverte
+        const int g = genre == 3 ? ARWING : genre;
+        for (int cas = 0; cas < 9; cas++) {   // trois forces : 30, 60 (celle du départ) et 100 %
+            const float ecart = cas % 2 ? 25.0f : 12.0f, dist = cas % 3 == 0 ? 3000 : cas % 3 == 1 ? 4500 : 7000, force = cas < 3 ? 0.6f : cas < 6 ? 1 : 0.3f;
+            Nef n = {.genre = g, .libre = genre == 3, .avance = g == ARWING ? 1200 : g == LANDMASTER ? 425 : 400};
+            V3 p = v3(dist * cosf(ecart / DEG), dist * sinf(ecart / DEG), dist * 0.06f), vit = v3(n.avance * 0.9f, cas & 1 ? 150 : 0, 0);
+            Suivi s = {0};
+            int vu = -1, tours = 0;
+            float avant = 0, pire = 0, somme = 0;
+            for (int k = 0; k < 240; k++) {
+                float x = 0, y = 0;
+                const Vol e = vol(&n, 0, 0);
+                const float er = replier(lacet_de(moins(p, n.pos)) - lacet_de(ligne(&n))), a = ecart_angle(moins(p, n.pos), ligne(&n));
+                if (vu < 0 && a < 2.5f) vu = k;
+                if (vu >= 0 && k > vu + 30) pire = fmaxf(pire, a), somme += a;
+                if (k > 20 && fabsf(er) > 0.4f) { if (er * avant < 0) tours++; avant = er; }
+                if (!suivre(&s, &e, 1, p, force, &x, &y)) x = y = 0;
+                VOIR(fabsf(x) <= 60 && fabsf(y) <= 60, "stick hors des bornes");
+                avancer(&n, x, y);
+                p = plus(p, fois(vit, ETAPE));
+            }
+            printf("  suivi %-11s%s force %3.0f %%, %2.0f degrés à %4.0f : dans 2,5 degrés après %d étapes, puis au pire %.1f, allers-retours %d\n", noms[g], genre == 3 ? " (libre)" : "", force * 100, ecart, dist, vu, pire, tours);
+            if (force < 0.5f) continue;   // un suivi léger ne va ni si vite ni si loin, c'est voulu : les tirs font le reste
+            VOIR(vu >= 0 && vu < (g == BLUE_MARINE ? 130 : 90), "trop lent : %d", vu);
+            VOIR(tours <= 3, "il oscille : %d", tours);
+            VOIR(pire < 6, "il décroche : %f", pire);
+        }
+        // le joueur tire à fond de l'autre côté : c'est lui qui conduit
+        Nef n = {.genre = g, .libre = genre == 3, .avance = 400}, seul = n;
+        Suivi s = {0};
+        const V3 p = v3(4000, 800, 0);
+        for (int k = 0; k < 60; k++) {
+            float x = 60, y = 0;   // à droite toute ; la cible est à gauche
+            const Vol e = vol(&n, 60, 0);
+            suivre(&s, &e, 1, p, 1, &x, &y);
+            avancer(&n, x, y), avancer(&seul, 60, 0);
+        }
+        VOIR(fabsf(n.l - seul.l) < 1, "%s : le joueur n'a plus la main (%f au lieu de %f)", noms[g], n.l, seul.l);
+        // lâcher la cible rend le stick sans à-coup
+        float dernier = 0, saut = 0;
+        for (int k = 0; k < 60; k++) {
+            float x = 0, y = 0;
+            const Vol e = vol(&n, 0, 0);
+            if (!suivre(&s, &e, k < 40, p, 1, &x, &y)) x = 0;
+            if (k > 40) saut = fmaxf(saut, fabsf(x - dernier));
+            dernier = x;
+            avancer(&n, x, y);
+        }
+        VOIR(saut < 14 && dernier == 0, "%s : saut de %f en lâchant", noms[g], saut);
+    }
+    Suivi s = {0};
+    Vol e = {.genre = ARWING};
+    float x = 5, y = 6;
+    for (int i = 0; i < 40; i++) VOIR(!suivre(&s, &e, 1, v3(3000, 500, 0), 0, &x, &y), "force 0 : jamais");
+    for (int i = 0; i < 20000; i++) {   // du hasard, y compris une cible sur le vaisseau
+        e = (Vol){.genre = rand() % 3, .libre = rand() & 1, .pos = v3(hasard(-100, 100), 0, 0), .axe = unitaire(v3(hasard(-1, 1), hasard(-1, 1), hasard(-1, 1))),
+                  .tangage = hasard(-90, 90), .lacet = hasard(-360, 360), .rail_tangage = hasard(-90, 90), .rail_lacet = hasard(-720, 720), .jx = hasard(-60, 60), .jy = hasard(-60, 60)};
+        const V3 p = i % 50 ? v3(hasard(-9000, 9000), hasard(-9000, 9000), hasard(-2000, 2000)) : e.pos;
+        if (suivre(&s, &e, rand() % 10 != 0, p, hasard(0, 1), &x, &y)) VOIR(isfinite(x) && isfinite(y) && fabsf(x) <= 60 && fabsf(y) <= 60, "stick %f %f", x, y);
+    }
+}
+
+static void essai_ralenti(void) {
+    const ReglageRalenti k = {0.45f, 4, 20};
+    Ralenti r = {.f = 1, .reserve = 1};
+    const float dt = 1 / 165.0f;
+    VOIR(ralenti_avancer(&r, &k, dt, 1, D_ENTRER, 0) == 1, "il commence");
+    float avant = r.f, pas = 0, t = 0;
+    while (r.f > 0.4501f && t < 2) ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0), pas = fmaxf(pas, avant / r.f), avant = r.f, t += dt;
+    VOIR(t > 0.15f && t < 0.5f && pas < 1.10f, "descente en %f s, pas %f", t, pas);
+    int fin = 0;
+    while (!fin && t < 10) fin = ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0), t += dt;
+    VOIR(fin == -1 && fabsf(t - 4) < 0.1f, "la réserve dure %f s", t);
+    VOIR(ralenti_avancer(&r, &k, dt, 1, D_ENTRER, 0) == 0 && !r.actif, "vide : refusé");
+    for (int i = 0; i < 165; i++) ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0);
+    VOIR(r.f == 1, "revenu à la vitesse normale : %f", r.f);
+    const float vide = r.reserve;
+    for (int i = 0; i < 165 * 5; i++) ralenti_avancer(&r, &k, dt, 0, D_RIEN, 0);
+    VOIR(r.reserve == vide, "en pause, elle ne se remplit pas");
+    for (int i = 0; i < 165 * 21; i++) ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0);
+    VOIR(r.reserve > 0.99f, "pleine après 21 s : %f", r.reserve);
+    ralenti_avancer(&r, &k, dt, 1, D_ENTRER, 0);
+    for (int i = 0; i < 100; i++) ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0);
+    VOIR(ralenti_avancer(&r, &k, dt, 0, D_RIEN, 0) == -1 && r.f == 1, "pause ou menu : 1 tout de suite, %f", r.f);
+    const ReglageRalenti sans = {0.2f, 0, 20};
+    r = (Ralenti){.f = 1, .reserve = 0};
+    ralenti_avancer(&r, &sans, dt, 1, D_ENTRER, 0);
+    for (int i = 0; i < 165 * 60; i++) ralenti_avancer(&r, &sans, dt, 1, D_RIEN, 0);
+    VOIR(r.actif && r.f == 0.2f, "sans fin : %d %f", r.actif, r.f);
+    for (int i = 0; i < 50000; i++) {
+        const ReglageRalenti h = {hasard(-1, 2), (float)(rand() % 5), hasard(1, 40)};
+        ralenti_avancer(&r, &h, hasard(-0.1f, 3), rand() % 8 != 0, rand() % 3, hasard(0, 0.3f));
+        VOIR(r.f >= 0.0999f && r.f <= 1 && r.reserve >= 0 && r.reserve <= 1, "f %f, réserve %f", r.f, r.reserve);
+    }
+}
+
+static void essai_suite(void) {
+    // un point qui traverse l'écran, des étapes toutes les 37 ms (ralenti à 45 %) : montré sans recul ni saut
+    Suite s = {0};
+    uint64_t t = 1000000000, pas = 37000000, suivante = t;
+    float x = 0.1f, avant = -1, saut = 0, recul = 0;
+    for (int i = 0; i < 400; i++, t += 6060606) {   // 165 images par seconde
+        while (suivante <= t) {
+            const Endroit e = {.x = x, .y = 0.5f, .dedans = 1, .qui = 3};
+            suite_ajouter(&s, suivante + (uint64_t)(rand() % 2000000), &e);
+            x += 0.004f, suivante += pas;
+        }
+        const Endroit e = suite_lire(&s, t);
+        if (i > 20) saut = fmaxf(saut, e.x - avant), recul = fmaxf(recul, avant - e.x);
+        avant = e.x;
+    }
+    VOIR(saut < 0.0016f && recul < 0.0003f, "saut %f, recul %f (le pas moyen est %f)", saut, recul, 0.004f * 6.06f / 37);
+}
+
+int main(void) {
+    srand(7);
+    essai_tirs();
+    essai_verrou();
+    essai_suivi();
+    essai_ralenti();
+    essai_suite();
+    printf("visee.h : %d vérifications, %d ratées\n", g_faits, g_rates);
+    return g_rates != 0;
+}

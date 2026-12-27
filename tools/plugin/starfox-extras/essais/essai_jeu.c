@@ -1,0 +1,885 @@
+// essai_jeu.c : le greffon entier, contre un faux jeu. Mêmes structures en mémoire (fiches, types, listes, boîtes, liens
+// entre entités), mêmes appels ; les fonctions du moteur sont refaites ici en quelques lignes, d'après ce que les notes en
+// disent. Il ne prouve donc pas que le jeu se comporte ainsi, mais que le greffon fait ce qu'il doit si c'est le cas.
+//   gcc -std=c11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -I ../../../../recomp/runtime -o essai_jeu essai_jeu.c -lm
+//   ./essai_jeu [dossier où écrire des images de l'écran, en .ppm]
+#define _GNU_SOURCE
+#include "../starfox_extras.c"
+
+#include <stdarg.h>
+#include <sys/mman.h>
+
+static int g_faits, g_rates;
+#define VOIR(ok, ...) do { g_faits++; if (!(ok)) { g_rates++; printf("RATÉ ligne %d : ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+// ------------------------------------------------------------------------------------------------------------ le faux jeu
+#define MAIN_TAILLE 0xf200000ull
+#define NB 400          // entités
+static uint8_t *g_mem;  // main
+static uint64_t g_ns = 5000000000ull;
+typedef struct { V3 p, s; Q4 q; } Pose;
+static Pose g_pose[NB];
+static uint8_t *g_ents, *g_comps, *g_liens, *g_moteur, *g_appli, *g_vm;
+static int g_nents, g_ncomps;
+static int g_pause, g_etranger;       // le jeu est en pause ; l'arme n'est pas au joueur
+static float g_camera_lacet;
+static float g_vregs[32][4];
+static uint32_t g_mots_tires;
+static struct { uint64_t adresse; SarGuestFn fn; } g_rempl[32];
+static int g_nrempl;
+static SarPadFn g_filtre;
+static void (*g_image[4])(SarCpu *, uint64_t, void *);
+static int g_nimage;
+static SarHudDrawFn g_dessin;
+static int g_montre_ms, g_sons_joues, g_dernier_son, g_nsons;
+static int g_recherches;
+
+#define EC(a, t) (*(t *)(void *)(uintptr_t)(a))
+static uint64_t adr(const void *p) { return (uint64_t)(uintptr_t)p; }
+static int entite_n(uint64_t e) { return (int)((e - adr(g_ents)) / 0xb8); }
+
+static int nouvelle_entite(V3 p) {
+    const int i = g_nents++;
+    uint8_t *e = g_ents + 0xb8 * i;
+    EC(e + 0x50, int32_t) = 100 + i;
+    EC(e + 0x70, uint64_t) = adr(calloc(8, 2));
+    EC(g_liens + 16 * i + 0xa, uint16_t) = 0xffff, EC(g_liens + 16 * i + 0xc, uint16_t) = 0xffff;
+    g_pose[i] = (Pose){p, v3(1, 1, 1), {0, 0, 0, 1}};
+    return i;
+}
+static void enfant(int pere, int fils) {
+    EC(g_liens + 16 * fils + 0xa, uint16_t) = EC(g_liens + 16 * pere + 0xc, uint16_t);
+    EC(g_liens + 16 * pere + 0xc, uint16_t) = (uint16_t)fils;
+}
+static uint8_t *type_de(uint32_t nom, const char *texte, int n, const uint32_t *ancetres) {
+    uint8_t *t = calloc(1, 0x140);
+    uint32_t *l = calloc((size_t)n + 1, 4);
+    l[0] = nom;
+    for (int i = 0; i < n; i++) l[i + 1] = ancetres[i];
+    if (strlen(texte) < 20) strcpy((char *)t + 0x14, texte);
+    else t[0x13] = 0x40, EC(t + 0x18, uint64_t) = adr(strdup(texte));
+    EC(t + 0x30, uint32_t) = nom, EC(t + 0x128, uint64_t) = adr(l), EC(t + 0x130, int32_t) = n + 1;
+    return t;
+}
+// Un composant sur cette entité ; rend l'objet (sa fiche est à +8)
+static uint8_t *composant(int ent, uint8_t *type) {
+    const int j = g_ncomps++;
+    uint8_t *f = g_comps + 0x58 * j, *o = calloc(1, 0x1000), *e = g_ents + 0xb8 * ent;
+    EC(o, uint64_t) = adr(type), EC(o + 8, uint64_t) = adr(f), EC(o + 0x14, uint16_t) = 0xc00;
+    EC(o + 0x30, uint64_t) = adr(calloc(1, 0x400));
+    EC(f, uint64_t) = adr(o), EC(f + 8, uint64_t) = adr(e), EC(f + 0x40, int32_t) = 1000 + j, EC(f + 0x44, int32_t) = -1;
+    EC(EC(e + 0x70, uint64_t) + 2 * (uint64_t)EC(e + 0x78, int32_t)++, uint16_t) = (uint16_t)j;
+    return o;
+}
+static uint64_t fiche(const uint8_t *o) { return EC(o + 8, uint64_t); }
+static void refer(uint8_t *ou, const uint8_t *o) {   // une référence de composant
+    EC(ou, uint64_t) = fiche(o), EC(ou + 8, int32_t) = EC(fiche(o) + 0x40, int32_t), ou[16] = 0x12;
+}
+static void refer_entite(uint8_t *ou, int i) {
+    EC(ou, uint64_t) = adr(g_ents + 0xb8 * i), EC(ou + 8, int32_t) = EC(g_ents + 0xb8 * i + 0x50, int32_t), ou[16] = 0x13;
+}
+static void liste_de(uint8_t *o, uint32_t champ, int rang, int n, uint8_t genre, const void *valeurs) {   // rang : sa place dans l'objet
+    uint8_t *v = calloc((size_t)n, 24);
+    for (int i = 0; i < n; i++) {
+        if (genre == 0x12) { if (((uint8_t *const *)valeurs)[i]) refer(v + 24 * i, ((uint8_t *const *)valeurs)[i]); }
+        else memcpy(v + 24 * i, (const uint8_t *)valeurs + 4 * i, 4), v[24 * i + 16] = genre;
+    }
+    EC(o + champ, int16_t) = (int16_t)rang, o[champ + 0xa] = 3, o[champ + 0x10] = 0x14;
+    uint8_t *tete = o + 0xc00 + rang * 0x18;
+    EC(tete, uint64_t) = adr(v), EC(tete + 8, int32_t) = n;
+}
+static int *element_de(uint8_t *o, int rang, int i) { return &EC(EC(o + 0xc00 + rang * 0x18, uint64_t) + 24 * (uint64_t)i, int); }
+
+static const uint32_t kPetit[] = {0x8ed78914, 0x8bea816f}, kBoss[] = {0x1c91c4bb, 0x8bea816f}, kEffet[] = {0xc5af6b08, 0x8bea816f}, kBase[] = {0x8bea816f};
+static uint8_t *ennemi(uint32_t nom, const char *texte, V3 p, int boss) {
+    uint8_t *o = composant(nouvelle_entite(p), type_de(nom, texte, boss == 2 ? 2 : 2, boss == 1 ? kBoss : boss == 2 ? kEffet : kPetit));
+    EC(o + 0x3c, int32_t) = 2, o[0xf4] = 1;
+    EC(o + 0x84, float) = -p.x, EC(o + 0x88, float) = -p.y, EC(o + 0x8c, float) = p.z, EC(o + 0xac, float) = 1;
+    EC(o + (boss == 1 ? 0x35c : 0x348), int32_t) = 100;
+    return o;
+}
+static uint8_t *motif(V3 p, int genre, float hauteur) {
+    uint8_t *o = ennemi(0x80df952c, "enemy_small_patterned", p, 0);
+    EC(o + 0x364, int32_t) = genre, EC(o + 0xa0, float) = hauteur;
+    return o;
+}
+static uint8_t *boite(int ent, int numero, V3 decalage, V3 demi) {
+    static uint8_t *t;
+    if (!t) t = type_de(0xbc0506e9, "enemy_physics_box", 0, NULL);
+    uint8_t *b = composant(ent, t);
+    b[0x64] = 1;
+    memcpy(b + 0xa0, &decalage, 12);
+    const uint64_t k = EC(b + 0x30, uint64_t);
+    EC(k + 0x258, int32_t) = numero, EC(k + 0x268, uint8_t) = 1, memcpy((void *)(uintptr_t)(k + 0x228), &demi, 12), EC(k + 0x238, uint8_t) = 6;
+    return b;
+}
+
+static uint8_t *g_reticule_o, *g_vaisseau_o, *g_etat_o, *g_entree_o, *g_combat_o, *g_arme_o;
+static int g_ent_vaisseau, g_ent_pres, g_ent_loin;
+static uint64_t g_ctx;   // *x0 = vm
+
+static V3 ligne_du_vaisseau(void) {
+    const float l = (EC(g_vaisseau_o + 0x1b0, float) + EC(g_etat_o + 0x1b0, float)) / DEG, t = (EC(g_vaisseau_o + 0x1ac, float) + EC(g_etat_o + 0x1ac, float)) / DEG;
+    return v3(cosf(t) * cosf(l), cosf(t) * sinf(l), sinf(t));
+}
+static void placer_reticule(void) {
+    const V3 p = g_pose[g_ent_vaisseau].p, d = ligne_du_vaisseau();
+    memcpy(g_vaisseau_o + 0x1cc, &p, 12);
+    g_pose[g_ent_pres].p = plus(p, fois(d, 1200)), g_pose[g_ent_loin].p = plus(p, fois(d, 2400));
+}
+static void nouveau_monde(void) {
+    g_nents = g_ncomps = 0;
+    memset(g_ents, 0, 0xb8 * NB), memset(g_comps, 0, 0x58 * NB);
+    g_ent_vaisseau = nouvelle_entite(v3(0, 0, 0)), g_ent_pres = nouvelle_entite(v3(1200, 0, 0)), g_ent_loin = nouvelle_entite(v3(2400, 0, 0));
+    uint8_t *t = type_de(1, "script", 0, NULL);
+    g_etat_o = composant(g_ent_vaisseau, t), g_entree_o = composant(g_ent_vaisseau, t), g_combat_o = composant(g_ent_vaisseau, t);
+    g_vaisseau_o = composant(g_ent_vaisseau, t), g_reticule_o = composant(g_ent_loin, t), g_arme_o = composant(g_ent_vaisseau, t);
+    EC(g_etat_o + 0x38, int32_t) = 3;
+    refer(g_vaisseau_o + 0xa0, g_etat_o), refer(g_vaisseau_o + 0xd0, g_entree_o), refer(g_vaisseau_o + 0x100, g_combat_o);
+    refer(g_reticule_o + 0x50, g_vaisseau_o);
+    uint8_t *params = calloc(1, 0x100);
+    refer_entite(params + 0x30, g_ent_pres), refer_entite(params + 0x48, g_ent_loin);
+    EC(g_reticule_o + 0x30, uint64_t) = adr(params);
+    EC(g_combat_o + 0xe8, int32_t) = -1, g_combat_o[0xf0] = 0x12;
+    placer_reticule();
+}
+
+// Les fonctions du moteur, par adresse
+static void rendre_valeur(SarCpu *c, uint8_t type, const void *o, size_t n) {
+    const Valeur v = valeur(type, o, n);
+    if (c->x[8]) memcpy((void *)(uintptr_t)c->x[8], &v, sizeof v);
+}
+static uint64_t instance_courante(void) { return EC(g_vm + 0x18, uint64_t); }
+static int entite_arg(uint64_t a) {   // la première valeur, ou l'entité du script
+    if (a && EC(a, uint64_t)) return entite_n(EC(a, uint64_t));
+    return entite_n(EC(EC(instance_courante() + 8, uint64_t) + 8, uint64_t));
+}
+static uint64_t vivant(uint64_t v) {
+    const uint64_t f = EC(v, uint64_t);
+    return f && EC(f + 0x40, int32_t) == EC(v + 8, int32_t) && EC(f + 0x44, int32_t) == -1 ? f : 0;
+}
+static float *champ_ecrit(uint64_t o, uint64_t cle) {
+    return cle == 0xa0e837 ? &EC(o + 0x120, float) : cle == 0xa0e036 ? &EC(o + 0x118, float) : cle == 0x240a80f ? &EC(o + 0xe0, float) : NULL;
+}
+static void salir(SarCpu *c) { for (int i = 1; i < 19; i++) c->x[i] = 0xdead0000u + (uint64_t)i; c->x[30] = 0xdead; g_vregs[0][0] = 77; }
+static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
+    va_list ap;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) c->x[i] = va_arg(ap, uint64_t);
+    va_end(ap);
+    const uint64_t f = fn - g_main, a0 = c->x[0], a1 = c->x[1];
+    uint64_t rend = 0;
+    if (f == kFonctions[F_POSITION].adresse) rendre_valeur(c, 6, &g_pose[entite_arg(a1)].p, 12);
+    else if (f == kFonctions[F_ROTATION].adresse) rendre_valeur(c, 7, &g_pose[entite_arg(a1)].q, 16);
+    else if (f == kFonctions[F_ECHELLE].adresse) rendre_valeur(c, 6, &g_pose[entite_arg(a1)].s, 12);
+    else if (f == kFonctions[F_JOUEUR].adresse) { const uint64_t u[2] = {0, 1}; rendre_valeur(c, 0x10, u, 16); }
+    else if (f == kFonctions[F_PROPRIETAIRE].adresse) { const uint64_t u[2] = {0, instance_courante() == adr(g_arme_o) && g_etranger ? 0 : 1}; rendre_valeur(c, 0x10, u, 16); }
+    else if (f == kFonctions[F_LOCAL].adresse) { const int oui = 1; rendre_valeur(c, 3, &oui, 4); }
+    else if (f == kFonctions[F_TEMPS].adresse) { const float t = g_pause ? 0 : 1 / 60.0f; rendre_valeur(c, 4, &t, 4); }
+    else if (f == kFonctions[F_ECRAN].adresse) {   // une caméra derrière le vaisseau, 60 degrés de haut, image 21:9
+        V3 p;
+        memcpy(&p, (void *)(uintptr_t)a1, 12);
+        const V3 o = plus(g_pose[g_ent_vaisseau].p, v3(-600, 0, 150)), d = moins(p, o);
+        const float a = -g_camera_lacet / DEG, x = d.x * cosf(a) - d.y * sinf(a), y = d.x * sinf(a) + d.y * cosf(a), k = 0.5f / tanf(30 / DEG);
+        float e[3] = {0.5f - k * y / x / (21 / 9.0f), 0.5f - k * d.z / x, x};
+        if (x <= 1) e[0] = e[1] = 0, e[2] = x;
+        e[0] = borne(e[0], 0, 1), e[1] = borne(e[1], 0, 1);
+        rendre_valeur(c, 6, e, 12);
+    } else if (f == kFonctions[F_PROPRIETE].adresse) {
+        const uint64_t v = vivant(a1), o = v ? EC(v, uint64_t) : 0;
+        const uint64_t cle = c->x[3];
+        VOIR(o != 0, "propriété %llx d'un composant mort", (unsigned long long)cle);
+        if (cle == 0x240680b) memcpy((void *)(uintptr_t)c->x[8], (void *)(uintptr_t)(o + 0xa0), 24);
+        else if (cle == 0x200000) rendre_valeur(c, 1, &EC(o + 0x38, int32_t), 4);
+        else if (cle == 0x60a735) rendre_valeur(c, 3, &EC(o + 0xdf, uint8_t), 1);
+        else if (cle == 0x20340d) rendre_valeur(c, 1, &EC(o + 0x6c, int32_t), 4);
+        else VOIR(0, "propriété inconnue %llx", (unsigned long long)cle);
+    } else if (f == kFonctions[F_COMPOSANT].adresse) rend = vivant(a0);
+    else if (f == kFonctions[F_REQUETE].adresse) {
+        g_recherches++;
+        VOIR(EC(a0 + 0x18, uint32_t) == 0x8bea816f && EC(a0 + 8, uint64_t) == adr(g_moteur) && !strcmp((char *)(uintptr_t)EC(a0 + 0x10, uint64_t), "enemy_base.vscript"), "requête");
+        for (int j = 0; j < g_ncomps; j++) {
+            const uint64_t fi = adr(g_comps + 0x58 * j), o = EC(fi, uint64_t);
+            const uint64_t t = EC(o, uint64_t), l = EC(t + 0x128, uint64_t);
+            int est = 0;
+            for (int i = 0; i < EC(t + 0x130, int32_t); i++) est |= EC(l + 4 * (uint64_t)i, uint32_t) == 0x8bea816f;
+            if (EC(fi + 0x44, int32_t) != -1 || !est) continue;
+            if ((int)rend < EC(a0 + 0x68, int32_t)) EC(EC(a0 + 0x60, uint64_t) + 8 * rend, uint64_t) = fi;
+            rend++;
+        }
+    } else if (f == kFonctions[F_ECRIRE].adresse) {
+        const uint64_t v = vivant(a1), o = v ? EC(v, uint64_t) : 0;
+        float *ou = o ? champ_ecrit(o, c->x[3]) : NULL;
+        VOIR(ou != NULL && a0 == adr(g_vm), "écriture de %llx", (unsigned long long)c->x[3]);
+        if (ou) {
+            const uint8_t type = EC(c->x[4] + 16, uint8_t);
+            VOIR(type == (c->x[3] == 0x240a80f ? 0x12 : 5), "type %d écrit", type);
+            memcpy(ou, (void *)(uintptr_t)c->x[4], type == 0x12 ? 24 : 8);
+        }
+    } else if (f == kFonctions[F_VARIABLE].adresse) {
+        VOIR(a0 == EC(g_appli + 0xa20, uint64_t) && !strcmp((char *)(uintptr_t)a1, "sim.speed_factor"), "variable");
+        VOIR(g_vregs[0][0] >= 0.1f && g_vregs[0][0] <= 1, "vitesse %f", g_vregs[0][0]);
+        EC(g_appli + 0x148c, float) = g_vregs[0][0];
+    } else VOIR(0, "appel de main+0x%llx", (unsigned long long)f);
+    salir(c);
+    return c->x[0] = rend;
+}
+
+static SarCpu g_avant_original;   // les registres vus par la fonction d'origine
+static uint64_t g_ici;
+static Valeur g_tir[4];
+static void (*g_origine)(SarCpu *);
+static uint64_t f_original(SarCpu *c) {
+    g_avant_original = *c;
+    if (g_origine) g_origine(c);
+    return c->x[0];
+}
+static void f_log(const char *f, ...) {
+    if (!getenv("ESSAI_JOURNAL")) return;
+    va_list ap;
+    va_start(ap, f);
+    vprintf(f, ap), printf("\n");
+    va_end(ap);
+}
+static const char *g_reglages_texte[64][2];
+static int g_nreglages;
+static int f_setting_get(const char *k, char *out, size_t cap) {
+    for (int i = 0; i < g_nreglages; i++)
+        if (!strcmp(g_reglages_texte[i][0], k)) return snprintf(out, cap, "%s", g_reglages_texte[i][1]), 1;
+    return 0;
+}
+static const char *f_cfg(const char *n) { return !strcmp(n, "RECOMP_EXTRAS_LOG") ? "1" : NULL; }
+static uint64_t f_base(const char *m) { return !strcmp(m, "main") ? adr(g_mem) : 0; }
+static uint64_t f_symbole(const char *n) { (void)n; return 0; }
+static int f_remplacer(uint64_t a, SarGuestFn fn) { g_rempl[g_nrempl].adresse = a, g_rempl[g_nrempl++].fn = fn; return 1; }
+static int f_remplacer_nom(const char *n, SarGuestFn fn) { (void)n, (void)fn; return 1; }
+static void f_horloge(uint64_t *i, uint64_t *ns) { if (i) *i = g_ns / 16666667; if (ns) *ns = g_ns; }
+static int f_filtre(SarPadFn f, void *u) { (void)u; g_filtre = f; return 1; }
+static int f_image(void (*cb)(SarCpu *, uint64_t, void *), void *u) { (void)u; g_image[g_nimage++] = cb; return 1; }
+static int f_accroche(uint64_t a) { return a == g_main + kFonctions[F_EFFETS].adresse; }
+static int f_vget(const SarCpu *c, int n, void *o) { (void)c; memcpy(o, g_vregs[n], 16); return 1; }
+static int f_vset(SarCpu *c, int n, const void *o) { (void)c; memcpy(g_vregs[n], o, 16); return 1; }
+static void h_dessin(SarHudDrawFn f, void *u) { (void)u; g_dessin = f; }
+static void h_montrer(int ms) { if (ms > g_montre_ms) g_montre_ms = ms; }
+static void h_secouer(float a, float b, int ms) { (void)a, (void)b, (void)ms; }
+static int h_son(const float *s, uint32_t n, uint32_t ch) {
+    (void)ch;
+    float m = 0;
+    for (uint32_t i = 0; i < n; i++) { VOIR(isfinite(s[i]), "son"); m = fmaxf(m, fabsf(s[i])); }
+    VOIR(m > 0.1f && m <= 1 && fabsf(s[n - 1]) < 0.01f, "crête %f, fin %f", m, s[n - 1]);
+    return ++g_nsons;
+}
+static int h_jouer(int s, float v, float p) { (void)v, (void)p; g_dernier_son = s, g_sons_joues++; return 1; }
+static void h_bandes(int b) { (void)b; }
+static int h_variable(const char *a, const char *b) { (void)a, (void)b; return 1; }
+static const SarHudApi g_hud_api = {.size = offsetof(SarHudApi, game_file), .version = 1, .on_draw = h_dessin, .show = h_montrer, .rumble = h_secouer, .sound_create = h_son,
+                                    .sound_play = h_jouer, .cutscene_bars = h_bandes, .engine_variable = h_variable};
+static const void *f_extension(const char *n, uint32_t v) { (void)v; return !strcmp(n, "hud") ? &g_hud_api : NULL; }
+static SarPluginApi g_api = {.size = sizeof(SarPluginApi), .version = 1, .game_version = "2.0.0", .log = f_log, .cfg_get = f_cfg, .guest_symbol = f_symbole, .module_base = f_base,
+                             .override_symbol = f_remplacer_nom, .override_address = f_remplacer, .call = f_call, .call_original = f_original, .setting_get = f_setting_get,
+                             .game_clock = f_horloge, .is_hooked = f_accroche, .input_filter = f_filtre, .on_guest_frame = f_image, .extension = f_extension, .vreg_get = f_vget, .vreg_set = f_vset};
+
+// Le jeu appelle un gestionnaire : par le remplacement s'il y en a un
+static void appeler(int f, const uint8_t *script, uint64_t x1, void (*origine)(SarCpu *)) {
+    SarCpu c;
+    for (int i = 0; i < 31; i++) c.x[i] = 0xaaaa0000u + (uint64_t)i;
+    c.x[0] = adr(&g_ctx), c.x[1] = x1, c.sp = 0;
+    c.pc = g_ici = fonction(f);
+    EC(g_vm + 0x18, uint64_t) = adr(script);
+    g_origine = origine;
+    const SarCpu avant = c;
+    for (int i = g_nrempl - 1; i >= 0; i--)
+        if (g_rempl[i].adresse == g_ici) {
+            g_rempl[i].fn(&c);
+            for (int k = 0; k < 31; k++)
+                VOIR(g_avant_original.x[k] == avant.x[k] || (k == 1 && x1 && f >= F_LASER), "main+0x%x : x%d perdu avant l'original (%llx)", kFonctions[f].adresse, k, (unsigned long long)g_avant_original.x[k]);
+            return;
+        }
+    if (origine) origine(&c);
+}
+
+// L'Arwing sur ses rails, d'après les notes (voir essai_visee.c)
+static float g_vitesse = 1200;
+static void original_vol(SarCpu *c) {
+    (void)c;
+    if (g_pause || EC(g_etat_o + 0x38, int32_t) != 3) return;
+    const float X = EC(g_entree_o + 0x120, float), Y = EC(g_entree_o + 0x124, float), dt = 1 / 60.0f;
+    float *t = &EC(g_vaisseau_o + 0x1ac, float), *l = &EC(g_vaisseau_o + 0x1b0, float);
+    *l += 30 * dt * borne(0.1f * (-0.68f * X - *l), -2.3f, 2.3f), *t += 30 * dt * borne(0.1f * (-0.68f * Y - *t), -2.3f, 2.3f);
+    const V3 d = ligne_du_vaisseau();
+    V3 *p = &g_pose[g_ent_vaisseau].p;
+    *p = plus(*p, fois(v3(d.x, 1.4f * d.y, 1.4f * d.z), g_vitesse * dt));
+    placer_reticule();
+}
+static float g_stick[2];
+static void etape(void) {   // une étape du jeu : les commandes, le vaisseau, le réticule
+    for (int i = 0; i < 2 && !g_pause; i++) {
+        float *m = &EC(g_entree_o + 0x118 + 4 * i, float);
+        *m += 0.2f * (g_stick[i] - *m);
+        EC(g_entree_o + 0x120 + 4 * i, float) = borne(*m * 60, -60, 60);
+    }
+    appeler(F_VOL_ARWING, g_vaisseau_o, 0, original_vol);
+    appeler(F_RETICULE, g_reticule_o, 0, NULL);
+}
+static void image(void) {
+    SarCpu c = {{0}};
+    for (int i = 0; i < 31; i++) c.x[i] = 5000 + (uint64_t)i;
+    g_vregs[0][0] = 3.5f;
+    for (int i = 0; i < g_nimage; i++) g_image[i](&c, g_ns / 16666667, NULL);
+    for (int i = 0; i < 31; i++) VOIR(c.x[i] == 5000 + (uint64_t)i, "on_guest_frame : x%d perdu", i);
+    VOIR(g_vregs[0][0] == 3.5f, "on_guest_frame : v0 perdu");
+}
+// Le temps passe : la manette 125 fois par seconde, des images à 165 Hz, des étapes à 60 Hz fois la vitesse du jeu
+typedef struct { uint64_t boutons; int rx, ry, lx, ly; } Mains;
+static uint64_t g_vus, g_tous;      // ce que le jeu a vu : maintenant ; au moins une fois
+static int g_appuis_a;              // combien de fois A a été appuyé
+static double g_reste;
+static int g_etapes;
+static void passer(int ms, Mains m) {
+    static uint64_t pad, img;
+    const uint64_t fin = g_ns + (uint64_t)ms * 1000000u;
+    g_tous = 0;
+    while (g_ns < fin) {
+        if (g_ns >= pad) {
+            SarPad p = {.size = sizeof p, .buttons = m.boutons, .lx = m.lx, .ly = m.ly, .rx = m.rx, .ry = m.ry};
+            g_filtre(&p, NULL);
+            if ((p.buttons & B(SAR_PAD_A)) && !(g_vus & B(SAR_PAD_A))) g_appuis_a++;
+            g_vus = p.buttons, g_tous |= p.buttons, pad = g_ns + 8000000;
+        }
+        if (g_ns >= img) image(), img = g_ns + 6060606;
+        g_reste += 0.001 * 60 * EC(g_appli + 0x148c, float);
+        if (g_reste >= 1) g_reste -= 1, etape(), g_etapes++;
+        g_ns += 1000000;
+    }
+}
+static void regler(int r, int v) { atomic_store(&g_reglage[r], v); }
+static Verrou verrou(void) { Vise s; LIRE(s, g_vise); return s.v; }
+static uint64_t rec_vise(void) { const Verrou v = verrou(); return v.actif ? v.cle.rec : 0; }
+
+// ------------------------------------------------------------------------------------------------------------- un écran
+#define LARGE 1720
+#define HAUT 720
+static uint8_t g_pix[HAUT][LARGE][3];
+static int g_formes, g_points;
+static void d_plein(const SarHudCanvas *c, const float *xy, int n, uint32_t col) {
+    (void)c;
+    g_formes++, g_points += n;
+    float y0 = 1e9f, y1 = -1e9f;
+    for (int i = 0; i < n; i++) {
+        VOIR(isfinite(xy[2 * i]) && isfinite(xy[2 * i + 1]) && fabsf(xy[2 * i]) < 1e5f && fabsf(xy[2 * i + 1]) < 1e5f, "forme à (%f, %f)", xy[2 * i], xy[2 * i + 1]);
+        y0 = fminf(y0, xy[2 * i + 1]), y1 = fmaxf(y1, xy[2 * i + 1]);
+    }
+    const float a = (float)(col >> 24) / 255;
+    for (int y = (int)borne(y0, 0, HAUT - 1); y <= (int)borne(y1, 0, HAUT - 1); y++) {
+        float g = 1e9f, d = -1e9f;
+        const float Y = (float)y + 0.5f;
+        for (int i = 0; i < n; i++) {
+            const float *p = xy + 2 * i, *q = xy + 2 * ((i + 1) % n);
+            if ((p[1] <= Y) == (q[1] <= Y)) continue;
+            const float x = p[0] + (Y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]);
+            g = fminf(g, x), d = fmaxf(d, x);
+        }
+        for (int x = (int)ceilf(borne(g - 0.5f, 0, LARGE)); x < LARGE && (float)x + 0.5f <= d; x++)
+            for (int k = 0; k < 3; k++) g_pix[y][x][k] = (uint8_t)((float)g_pix[y][x][k] * (1 - a) + (float)(col >> (8 * k) & 255) * a);
+    }
+}
+static const char *g_dossier;
+static void peindre(const char *nom) {
+    for (int y = 0; y < HAUT; y++)
+        for (int x = 0; x < LARGE; x++) g_pix[y][x][0] = (uint8_t)(70 + 60 * y / HAUT), g_pix[y][x][1] = (uint8_t)(95 + 50 * y / HAUT), g_pix[y][x][2] = (uint8_t)(140 - 40 * y / HAUT);
+    g_formes = g_points = 0;
+    const SarHudCanvas c = {.size = sizeof c, .width = LARGE, .height = HAUT, .scale = HAUT / 1080.0f, .dt = 0.006f, .fill = d_plein};
+    if (g_montre_ms > 0) {
+        // le réticule du jeu et les ennemis, pour juger des places
+        for (int i = 3; i < g_nents; i++) {
+            SarCpu k = {{0}};
+            float e[3];
+            if (projeter(&k, adr(g_vm), g_pose[i].p, e)) {
+                const float x = e[0] * LARGE, y = e[1] * HAUT, r = fmaxf(3, 40 * HAUT * 0.87f / e[2]), f[8] = {x - r, y - r, x + r, y - r, x + r, y + r, x - r, y + r};
+                d_plein(&c, f, 4, 0xFF303848u);
+            }
+        }
+        g_formes = g_points = 0;
+        g_dessin(&c, NULL);
+    }
+    VOIR(g_formes <= 1024 && g_points <= 16384, "%s : %d formes, %d points", nom, g_formes, g_points);
+    if (!g_dossier) return;
+    char chemin[512];
+    snprintf(chemin, sizeof chemin, "%s/%s.ppm", g_dossier, nom);
+    FILE *f = fopen(chemin, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", LARGE, HAUT);
+    fwrite(g_pix, 1, sizeof g_pix, f);
+    fclose(f);
+}
+
+// --------------------------------------------------------------------------------------------------------------- les essais
+
+static const Mains kRien = {0};
+static void remettre(void) {
+    for (int r = 0; r < R_NB; r++) regler(r, kReglages[r].defaut);
+    nouveau_monde();
+    g_pause = g_etranger = 0, g_stick[0] = g_stick[1] = 0, g_camera_lacet = 0, g_vitesse = 1200;
+    passer(1500, kRien);
+    g_pose[g_ent_vaisseau].p = v3(0, 0, 0), placer_reticule();
+    passer(50, kRien);
+    g_montre_ms = 0;
+}
+static Q4 q_vers(V3 d) {   // l'avant est -x : le plus court chemin de (-1, 0, 0) à d
+    d = unitaire(d);
+    Q4 q = {0, d.z, -d.y, 1 - d.x};
+    const float n = sqrtf(q.y * q.y + q.z * q.z + q.w * q.w);
+    return n < 1e-4f ? (Q4){0, 0, 1, 0} : (Q4){0, q.y / n, q.z / n, q.w / n};
+}
+static void original_tir(SarCpu *c) { memcpy(g_tir, (void *)(uintptr_t)c->x[1], sizeof g_tir); }
+static float tirer(int f, V3 d) {   // rend l'angle entre le tir parti et la cible verrouillée
+    static Valeur args[4];
+    const V3 p = plus(g_pose[g_ent_vaisseau].p, fois(d, 66));
+    const Q4 q = q_vers(d);
+    const int avance = 0;
+    args[0] = valeur_cible(NULL), args[1] = valeur(6, &p, 12), args[2] = valeur(7, &q, 16), args[3] = valeur(1, &avance, 4);
+    const Valeur avant[4] = {args[0], args[1], args[2], args[3]};
+    appeler(f, g_arme_o, adr(args), original_tir);
+    VOIR(!memcmp(avant, args, sizeof avant), "les arguments du jeu ont été modifiés sur place");
+    Q4 r;
+    memcpy(&r, g_tir[2].o, 16);
+    return ecart_angle(q_avant(r), moins(verrou().p, p));
+}
+
+static void essai_eteint(void) {
+    remettre();
+    motif(v3(3000, 200, 0), 1, 1);
+    const int recherches = g_recherches;
+    passer(500, (Mains){.boutons = B(SAR_PAD_ZL) | B(SAR_PAD_STICK_R)});
+    VOIR(g_tous == (B(SAR_PAD_ZL) | B(SAR_PAD_STICK_R)), "tout éteint : le jeu garde ses boutons, %llx", (unsigned long long)g_tous);
+    VOIR(!rec_vise() && g_recherches == recherches && EC(g_appli + 0x148c, float) == 1, "tout éteint : rien ne tourne");
+    VOIR(tirer(F_LASER, v3(1, 0, 0)) > 0 && !memcmp(g_tir[0].o, valeur_cible(NULL).o, 24), "tout éteint : tir intact");
+    VOIR(g_montre_ms == 0, "tout éteint : rien à l'écran");
+}
+
+static void essai_verrou(void) {
+    remettre();
+    regler(R_VERROU, 1);
+    g_vitesse = 0;
+    uint8_t *a = motif(v3(3500, 420, 80), 1, 1), *b = motif(v3(3000, -700, 0), 1, 1);
+    motif(v3(1500, 20, 0), 40, 1);                                  // le gestionnaire d'événements
+    uint8_t *ami = motif(v3(1800, 0, 0), 1, 1);
+    ami[0x496] = 1;
+    uint8_t *dort = motif(v3(1900, 0, 0), 1, 1);
+    EC(dort + 0x3c, int32_t) = 0;
+    ennemi(0x12345678, "enemy_effect_x", v3(1700, 0, 0), 2);        // une explosion
+    ennemi(0x11111111, "scenery", v3(1600, 0, 0), 0);               // un décor : pas de hauteur de visée
+    passer(300, kRien);
+    VOIR(!rec_vise(), "sans le bouton, rien");
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    g_dernier_son = 0;
+    passer(60, tenu);
+    VOIR(rec_vise() == fiche(a), "le plus proche du réticule est verrouillé");
+    VOIR(g_dernier_son == g_son_visee[SON_VERROU], "le son du verrouillage");
+    VOIR(!(g_tous & B(SAR_PAD_ZL)), "le jeu ne voit pas le bouton");
+    peindre("1-verrou");
+    passer(600, tenu);
+    const V3 p = g_pose[g_ent_vaisseau].p;
+    float e = ecart_angle(moins(verrou().p, p), ligne_du_vaisseau());
+    VOIR(e < 1.5f, "le vaisseau l'a suivie : %f degrés", e);
+    VOIR(fabsf(verrou().p.z - 81) < 0.5f, "la hauteur de visée compte : %f", verrou().p.z);
+    peindre("2-suivi");
+    // une autre cible, d'un coup de stick à droite ; ni demi-tour ni looping
+    passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .rx = 30000});
+    VOIR(rec_vise() == fiche(b), "la voisine de droite");
+    VOIR(!(g_tous & (B(SAR_PAD_UP) | B(SAR_PAD_DOWN) | B(SAR_PAD_X) | B(SAR_PAD_B))), "sans figure : %llx", (unsigned long long)g_tous);
+    // relâcher ZL, le stick encore penché : toujours pas de looping
+    passer(300, (Mains){.rx = 30000});
+    VOIR(!rec_vise() && !(g_tous & (B(SAR_PAD_UP) | B(SAR_PAD_DOWN))), "lâchée en plein geste : %llx", (unsigned long long)g_tous);
+    passer(50, kRien);
+    passer(100, (Mains){.rx = 30000});
+    VOIR(g_tous & B(SAR_PAD_UP), "sans cible, à droite : looping");
+    passer(50, kRien);
+    // propulsion et frein marchent pendant le verrouillage
+    passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .ry = 30000});
+    VOIR(rec_vise() && (g_tous & B(SAR_PAD_X)), "propulsion pendant le verrouillage");
+    passer(50, tenu);
+    passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .ry = -30000});
+    VOIR(rec_vise() && (g_tous & B(SAR_PAD_B)), "frein pendant le verrouillage");
+    // le joueur tire de l'autre côté : c'est lui qui conduit
+    passer(300, tenu);
+    const float avant = EC(g_vaisseau_o + 0x1b0, float);
+    g_stick[0] = avant > 0 ? 1 : -1;
+    passer(2000, tenu);
+    VOIR(fabsf(EC(g_vaisseau_o + 0x1b0, float) + g_stick[0] * 40.8f) < 3, "stick à fond : %f degrés", EC(g_vaisseau_o + 0x1b0, float));
+    g_stick[0] = 0;
+    // abattue : la suivante
+    passer(400, tenu);
+    const uint64_t prise = rec_vise();
+    EC(prise + 0x44, int32_t) = 0;
+    passer(400, tenu);
+    VOIR(rec_vise() && rec_vise() != prise, "abattue : une autre est prise");
+    // un menu s'ouvre, le bouton tenu : il reste caché jusqu'à ce qu'on le lâche
+    g_pause = 1;
+    passer(600, tenu);
+    VOIR(!(g_tous & B(SAR_PAD_ZL)), "en pause, encore tenu : caché");
+    g_montre_ms = 1;
+    peindre("3-pause");
+    VOIR(g_formes == 0, "en pause : rien à l'écran (%d formes)", g_formes);
+    passer(50, kRien);
+    passer(50, tenu);
+    VOIR(g_tous & B(SAR_PAD_ZL), "en pause, appuyé de nouveau : rendu au jeu");
+    g_pause = 0;
+    passer(50, kRien);
+    // un appui sur deux
+    regler(R_VERROU, 2);
+    passer(50, tenu), passer(500, kRien);
+    VOIR(rec_vise(), "mis d'un appui");
+    passer(50, tenu), passer(200, kRien);
+    VOIR(!rec_vise(), "ôté d'un appui");
+}
+
+static void essai_automatique(void) {
+    remettre();
+    regler(R_VERROU, 3);
+    g_vitesse = 0;
+    uint8_t *a = motif(v3(3500, 300, 0), 1, 1);
+    motif(v3(3500, -900, 0), 1, 1);
+    g_dernier_son = 0;
+    passer(500, kRien);
+    VOIR(rec_vise() == fiche(a), "prise d'elle-même");
+    VOIR(fabsf(EC(g_vaisseau_o + 0x1b0, float)) < 0.01f, "sans faire tourner le vaisseau : %f", EC(g_vaisseau_o + 0x1b0, float));
+    VOIR(g_dernier_son == 0, "sans bruit");
+    VOIR(tirer(F_LASER, v3(1, 0, 0)) < 0.2f, "les tirs y vont");
+    peindre("4-automatique");
+    passer(100, (Mains){.rx = 30000});
+    VOIR(g_tous & B(SAR_PAD_UP), "le stick droit garde ses gestes");
+    passer(100, kRien);
+    passer(700, (Mains){.boutons = B(SAR_PAD_ZL)});
+    VOIR(rec_vise() == fiche(a) && ecart_angle(moins(verrou().p, g_pose[g_ent_vaisseau].p), ligne_du_vaisseau()) < 1.5f, "le bouton tenu : il suit");
+    VOIR(g_dernier_son == g_son_visee[SON_VERROU], "et le dit");
+}
+
+static void essai_tirs(void) {
+    remettre();
+    regler(R_VERROU, 1), regler(R_SUIVI, 0);
+    g_vitesse = 0;
+    motif(v3(3500, 400, 100), 1, 1);
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    passer(200, tenu);
+    VOIR(verrou().actif && fabsf(EC(g_vaisseau_o + 0x1b0, float)) < 0.01f, "suivi à 0 : le vaisseau reste droit");
+    VOIR(tirer(F_LASER, v3(1, 0, 0)) < 0.05f, "le laser va sur la cible");
+    VOIR(tirer(F_LASER_LANDMASTER, v3(1, 0, 0)) < 0.05f, "celui du Landmaster aussi");
+    VOIR(tirer(F_LASER, unitaire(v3(1, -0.3f, 0))) > 20, "de trop loin de côté, il part droit");
+    regler(R_FLECHIR, 0);
+    VOIR(tirer(F_LASER, v3(1, 0, 0)) > 5, "réglage à 0 : il part droit");
+    regler(R_FLECHIR, 10);
+    g_etranger = 1;
+    const V3 ici = g_pose[g_ent_vaisseau].p;
+    g_pose[g_ent_vaisseau].p = v3(0, 900, 0);   // un équipier tire (l'arme est la même dans ce faux jeu, son possesseur non)
+    VOIR(tirer(F_LASER, v3(1, 0, 0)) > 5, "le tir d'un équipier est laissé");
+    g_pose[g_ent_vaisseau].p = ici, g_etranger = 0;
+    // la bombe et le tir chargé reçoivent la cible
+    tirer(F_BOMBE, v3(1, 0, 0));
+    VOIR(!memcmp(g_tir[0].o, valeur_cible(&(Verrou){.cle = verrou().cle}).o, 24), "la bombe la suit");
+    tirer(F_TIR_CHARGE, v3(1, 0, 0));
+    VOIR(EC(g_tir[0].o, uint64_t) == rec_vise() && g_tir[0].o[16] == 0x12, "le tir chargé la suit");
+    // le verrouillage du jeu, seulement pendant la charge
+    VOIR(EC(g_combat_o + 0xe0, uint64_t) == 0, "pas de charge : rien");
+    EC(g_etat_o + 0xc4, float) = 0.6f;
+    passer(100, tenu);
+    VOIR(EC(g_combat_o + 0xe0, uint64_t) == rec_vise() && g_combat_o[0xf0] == 0x12, "charge : le jeu verrouille la même");
+    EC(g_etat_o + 0xc4, float) = 0.3f;
+    passer(100, tenu);
+    VOIR(EC(g_combat_o + 0xe0, uint64_t) == rec_vise(), "elle retombe : encore");
+    EC(g_etat_o + 0xc4, float) = 0;
+    passer(100, tenu);
+    VOIR(EC(g_combat_o + 0xe0, uint64_t) == 0 && EC(g_combat_o + 0xe8, int32_t) == -1, "partie : rendu");
+    EC(g_etat_o + 0xc4, float) = 1;
+    passer(100, tenu);
+    passer(100, kRien);
+    VOIR(EC(g_combat_o + 0xe0, uint64_t) == 0, "bouton lâché en pleine charge : rendu");
+    EC(g_etat_o + 0xc4, float) = 0;
+    // hors de portée des lasers : verrouillée, montrée, mais les tirs restent droits
+    remettre();
+    regler(R_VERROU, 1), regler(R_SUIVI, 0);
+    g_vitesse = 0;
+    motif(v3(7500, 700, 0), 1, 1);
+    passer(200, tenu);
+    VOIR(verrou().actif && tirer(F_LASER, v3(1, 0, 0)) > 4, "trop loin : verrouillée, tir droit");
+    peindre("5-trop-loin");
+    // et si le tir passe à la position future d'une cible rapide
+    remettre();
+    regler(R_VERROU, 1), regler(R_SUIVI, 0);
+    g_vitesse = 0;
+    uint8_t *a = motif(v3(4000, -750, 0), 1, 1);
+    const int n = entite_n(EC(fiche(a) + 8, uint64_t));
+    for (int i = 0; i < 40; i++) g_pose[n].p.y += 1200 / 60.0f, passer(17, tenu);
+    tirer(F_LASER, v3(1, 0, 0));
+    Q4 q;
+    memcpy(&q, g_tir[2].o, 16);
+    const V3 d = q_avant(q), depart = v3(66, 0, 0);
+    const float t = (4000 - 66 - 533) / 14760.0f, y = d.y / d.x * (4000 - 66), futur = g_pose[n].p.y + 1200 * t;
+    (void)depart;
+    VOIR(fabsf(y - futur) < 45, "cible en travers : le tir passe à %f de l'endroit où elle sera", y - futur);
+}
+
+static uint8_t *granga(V3 p, int n[6]) {
+    uint8_t *o = ennemi(0x9d90bf26, "cn_boss", p, 1), *b[6];
+    const int racine = entite_n(EC(fiche(o) + 8, uint64_t));
+    static const V3 ou[6] = {{150, 0, 900}, {0, 420, 700}, {0, -420, 700}, {-80, 0, 1100}, {0, 200, 200}, {0, -200, 200}};
+    int vies[30] = {0};
+    for (int i = 0; i < 6; i++) {
+        const int e = n[i] = nouvelle_entite(plus(p, ou[i]));
+        enfant(racine, e);
+        g_pose[e].q = (Q4){0, 0, 0.70710678f, 0.70710678f}, g_pose[e].s = v3(2, 2, 2);   // tournée d'un quart : l'écart de la boîte aussi
+        b[i] = boite(e, i, v3(10, 0, 5), v3(60, 40, 40));
+    }
+    static const uint8_t idx[] = {29, 26, 27, 28, 24, 25};
+    for (int i = 0; i < 6; i++) vies[idx[i]] = 40;
+    liste_de(o, 0x3a0, 0, 6, 0x12, b), liste_de(o, 0x4b8, 1, 30, 1, vies);
+    return o;
+}
+static void essai_boss(void) {
+    remettre();
+    regler(R_VERROU, 1), regler(R_SUIVI, 0);
+    g_vitesse = 0;
+    int e[6];
+    uint8_t *o = granga(v3(4000, 0, -700), e);
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    passer(200, tenu);
+    Verrou v = verrou();
+    VOIR(v.actif && v.cle.rec == fiche(o) && v.cle.partie >= 0 && v.vie == 40, "une partie du boss : %d, vie %d", v.cle.partie, v.vie);
+    const V3 c = plus(g_pose[e[v.cle.partie]].p, v3(0, 20, 10));
+    VOIR(norme(moins(v.p, c)) < 0.1f, "au centre de sa boîte, tournée et agrandie : (%f %f %f)", v.p.x - c.x, v.p.y - c.y, v.p.z - c.z);
+    peindre("6-boss");
+    // toutes les parties passent, d'un coup de stick à l'autre
+    int vues = 1 << v.cle.partie;
+    for (int i = 0; i < 12; i++) {
+        passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .rx = 30000}), passer(60, tenu);
+        vues |= 1 << verrou().cle.partie;
+    }
+    VOIR(vues == 63, "les six parties sont accessibles : %x", vues);
+    // celle que l'on vise est détruite
+    v = verrou();
+    static const uint8_t idx[] = {29, 26, 27, 28, 24, 25};
+    *element_de(o, 1, idx[v.cle.partie]) = 10;
+    passer(100, tenu);
+    VOIR(verrou().vie == 10 && verrou().vie_max == 40, "sa vie baisse : %d sur %d", verrou().vie, verrou().vie_max);
+    *element_de(o, 1, idx[v.cle.partie]) = 0;
+    passer(400, tenu);
+    VOIR(verrou().actif && verrou().cle.partie != v.cle.partie, "détruite : une autre partie");
+    // un tir chargé vers une partie va droit sur elle, sans la cible du jeu (il irait au milieu)
+    VOIR(tirer(F_TIR_CHARGE, unitaire(v3(1, 0, 0))) < 0.3f && EC(g_tir[0].o, uint64_t) == 0, "tir chargé vers une partie");
+    EC(g_etat_o + 0xc4, float) = 1;
+    passer(100, tenu);
+    VOIR(EC(g_combat_o + 0xe0, uint64_t) == 0, "pas de verrouillage du jeu sur une partie");
+    EC(g_etat_o + 0xc4, float) = 0;
+    // sans le détail des parties
+    regler(R_PARTIES, 0);
+    EC(o + 0xa0, float) = 500;
+    passer(50, kRien), passer(200, tenu);
+    v = verrou();
+    VOIR(v.actif && v.cle.partie == -1 && fabsf(v.p.z + 200) < 1, "le boss entier : partie %d, hauteur %f", v.cle.partie, v.p.z);
+    regler(R_PARTIES, 1);
+    EC(o + 0x5c, int32_t) = 7;   // il meurt
+    passer(700, tenu);
+    VOIR(!verrou().actif, "il meurt : plus de cible");
+
+    // un boss fermé : gris ; puis il s'ouvre
+    remettre();
+    regler(R_VERROU, 1);
+    g_vitesse = 0;
+    uint8_t *k = ennemi(0xfe17d836, "kt_boss", v3(4500, 0, 300), 1), *b[8] = {0};
+    int vies[4] = {100, 100, 100, 100};
+    const float angles[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; i++) b[i] = boite(nouvelle_entite(v3(4500, (float)(i - 1) * 500 - 250, 0)), i, v3(0, 0, 0), v3(100, 100, 30));
+    liste_de(k, 0x3a0, 0, 8, 0x12, b), liste_de(k, 0x510, 1, 4, 1, vies), liste_de(k, 0x528, 2, 4, 4, angles);
+    EC(k + 0x5c, int32_t) = 6;
+    passer(300, tenu);
+    VOIR(verrou().actif && verrou().ferme, "tout est fermé : pris quand même, en gris");
+    peindre("7-ferme");
+    const float ouvert = 40;
+    memcpy(element_de(k, 2, 3), &ouvert, 4);
+    passer(100, tenu);
+    VOIR(verrou().actif && verrou().cle.partie == 3 && !verrou().ferme, "la trappe 3 s'ouvre : partie %d", verrou().cle.partie);
+
+    // un ennemi ordinaire à boîtes sous lui (wagon), et la grue à point fixe
+    remettre();
+    regler(R_VERROU, 1);
+    g_vitesse = 0;
+    uint8_t *w = ennemi(0x43667aed, "mc_boss_bt", v3(3500, 300, 0), 0);
+    const uint32_t base[] = {0x35e96fe3, 0x8ed78914, 0x8bea816f};
+    EC(w, uint64_t) = adr(type_de(0x43667aed, "mc_boss_bt", 3, base));
+    const int r = entite_n(EC(fiche(w) + 8, uint64_t)), milieu = nouvelle_entite(v3(3500, 300, 0)), fond = nouvelle_entite(v3(3600, 340, 120));
+    enfant(r, milieu), enfant(milieu, fond), enfant(r, nouvelle_entite(v3(0, 0, 0)));
+    boite(fond, 2, v3(0, 0, 0), v3(50, 50, 50));
+    int vw[2] = {0, 30};
+    liste_de(w, 0x5e8, 3, 2, 1, vw);
+    passer(200, tenu);
+    VOIR(verrou().actif && verrou().cle.partie == 2 && norme(moins(verrou().p, v3(3600, 340, 120))) < 0.1f, "la deuxième partie du wagon, trois étages plus bas : %d", verrou().cle.partie);
+}
+
+static void essai_ralenti(void) {
+    remettre();
+    regler(R_RALENTI, 1);
+    const Mains clic = {.boutons = B(SAR_PAD_STICK_R)};
+    passer(60, clic);
+    VOIR(!(g_tous & B(SAR_PAD_STICK_R)), "le jeu ne voit pas le clic");
+    passer(500, kRien);
+    const float *f = &EC(g_appli + 0x148c, float);
+    VOIR(fabsf(*f - 0.45f) < 0.001f, "ralenti à %f", *f);
+    g_etapes = 0;
+    passer(1000, kRien);
+    VOIR(abs(g_etapes - 27) <= 1, "%d étapes par seconde", g_etapes);
+    peindre("8-ralenti");
+    // le tir rapide garde sa cadence dans le temps du jeu
+    regler(R_DUREE, 6);
+    g_appuis_a = 0;
+    passer(2000, (Mains){.boutons = B(SAR_PAD_ZR)});
+    VOIR(abs(g_appuis_a - 4) <= 1, "tir rapide au ralenti : %d appuis en 2 s (au lieu de 8 ou 9)", g_appuis_a);
+    passer(60, clic), passer(500, kRien);
+    VOIR(*f == 1, "un second clic le finit : %f", *f);
+    g_appuis_a = 0;
+    passer(2000, (Mains){.boutons = B(SAR_PAD_ZR)});
+    VOIR(abs(g_appuis_a - 9) <= 1, "tir rapide : %d appuis en 2 s", g_appuis_a);
+    // pause, chargement (plus aucun script), mode éteint : 1 dans tous les cas
+    passer(60, clic), passer(300, kRien);
+    VOIR(*f < 0.6f, "ralenti de nouveau");
+    g_pause = 1, passer(120, kRien);
+    VOIR(*f == 1, "pause : %f", *f);
+    g_pause = 0, passer(300, kRien);
+    VOIR(*f == 1, "il ne reprend pas tout seul");
+    passer(60, clic), passer(300, kRien);
+    for (int i = 0; i < 60; i++) g_ns += 5000000, image();   // un chargement : les images sont présentées, aucun script ne passe
+    VOIR(*f == 1, "chargement : %f", *f);
+    passer(300, kRien), passer(60, clic), passer(300, kRien);
+    VOIR(*f < 0.6f, "et encore");
+    regler(R_RALENTI, 0), passer(300, kRien);
+    VOIR(*f == 1, "option ôtée en plein ralenti : %f", *f);
+    // au bouton tenu, avec une réserve de 2 s
+    regler(R_RALENTI, 2), regler(R_DUREE, 0), passer(100, kRien);
+    passer(1000, clic);
+    VOIR(*f < 0.5f, "tenu : %f", *f);
+    passer(400, kRien);
+    VOIR(*f == 1, "lâché : %f", *f);
+    passer(2500, clic);
+    VOIR(*f == 1, "réserve vide : %f", *f);
+    passer(100, kRien), passer(60, clic);
+    peindre("9-vide");
+    passer(1000, kRien);
+    // des ennemis abattus la remplissent
+    Montre m;
+    LIRE(m, g_montre);
+    const float avant = m.reserve;
+    for (int i = 0; i < 5; i++) signaler(M_ABATTU);
+    passer(20, kRien);
+    LIRE(m, g_montre);
+    VOIR(m.reserve > avant + 0.45f, "cinq ennemis abattus : %f -> %f", avant, m.reserve);
+    // le clic du stick, un peu penché : aucune figure
+    regler(R_RALENTI, 1);
+    passer(24, (Mains){.rx = -22000});
+    passer(80, (Mains){.boutons = B(SAR_PAD_STICK_R), .rx = -25000});
+    passer(80, (Mains){.rx = -25000});
+    VOIR(!(g_tous & B(SAR_PAD_DOWN)), "le clic a fait partir un demi-tour");
+    passer(50, kRien), passer(150, (Mains){.rx = -25000});
+    VOIR(g_tous & B(SAR_PAD_DOWN), "un vrai coup à gauche : demi-tour");
+    passer(1500, kRien);
+    // les effets, si le jeu a été reconstruit avec leur accroche
+    EC(g_appli + 0x148c, float) = 0.5f;
+    SarCpu c = {{0}};
+    c.x[0] = 1;
+    g_vregs[0][0] = 1 / 30.0f, g_origine = NULL;
+    sur_effets(&c);
+    VOIR(fabsf(g_vregs[0][0] - 1 / 60.0f) < 1e-5f && c.x[0] == 1, "effets : %f s par étape", g_vregs[0][0]);
+    EC(g_appli + 0x148c, float) = 1;
+}
+
+// Le ralenti et la cible ensemble : la marque suit la cible sans trembler
+static void essai_marque(void) {
+    remettre();
+    regler(R_VERROU, 1), regler(R_RALENTI, 1), regler(R_DUREE, 6), regler(R_SUIVI, 0);
+    g_vitesse = 0;
+    uint8_t *a = motif(v3(4000, -1200, 0), 1, 1);
+    const int n = entite_n(EC(fiche(a) + 8, uint64_t));
+    const Mains tenu = {.boutons = B(SAR_PAD_ZL)};
+    passer(60, (Mains){.boutons = B(SAR_PAD_ZL) | B(SAR_PAD_STICK_R)});
+    passer(600, tenu);
+    float avant = -1, recul = 0, saut = 0;
+    for (int i = 0; i < 240; i++) {
+        const int e = g_etapes;
+        passer(6, tenu);
+        g_pose[n].p.y += 12.0f * (float)(g_etapes - e);
+        Vise s;
+        LIRE(s, g_vise);
+        const float x = suite_lire(&s.cible, g_ns).x;
+        if (i > 10) recul = fmaxf(recul, x - avant), saut = fmaxf(saut, avant - x);
+        avant = x;
+    }
+    VOIR(rec_vise() == fiche(a) && recul < 0.0002f && saut < 0.0012f, "la marque : recul %f, saut %f", recul, saut);
+    VOIR(g_montre_ms > 0, "montrée");
+}
+
+// Des ennemis dont les champs sont du bruit : rien ne doit planter
+static void essai_bruit(void) {
+    static const uint32_t noms[] = {0x9d90bf26, 0x7af65d16, 0x5fdf9fb7, 0x54dbb2d1, 0x56c12920, 0xfe17d836, 0x126b3379, 0x0617bded, 0x9c964784, 0xce38e0c1, 0x359e15aa, 0xf8dc824c, 0x63aa00c5,
+                                    0xf8997459, 0xceeaea46, 0x35e96fe3, 0x23925e14, 0x269a3f45, 0x024abf75, 0x83314609, 0x870ae048, 0x80df952c, 0xc88328b9, 0xd4d4ceb7, 0xd8224cd8, 0x77777777};
+    srand(11);
+    for (int tour = 0; tour < 150; tour++) {
+        remettre();
+        regler(R_VERROU, 1 + rand() % 3), regler(R_SUIVI, rand() % 101), regler(R_FLECHIR, rand() % 21), regler(R_PARTIES, rand() & 1), regler(R_RALENTI, rand() % 3);
+        for (int i = 0; i < 20; i++) {
+            const uint32_t nom = noms[(size_t)rand() % (sizeof noms / sizeof *noms)];
+            const int boss = nom != 0x77777777 && (kEspeces[0].nom == nom || espece(adr(type_de(nom, "x", 1, kBase))) >= X_BOSS);
+            uint8_t *o = ennemi(nom, i % 7 ? "x" : i % 2 ? "sn_boss" : "mc_boss_top.vscript_long_name", v3((float)(rand() % 9000), (float)(rand() % 4000 - 2000), (float)(rand() % 1000 - 500)), boss);
+            const int ent = entite_n(EC(fiche(o) + 8, uint64_t));
+            for (int k = 0; k < 6 && g_nents < NB - 4; k++) enfant(ent, nouvelle_entite(v3(100, 0, 0)));
+            if (rand() & 1) boite(ent, rand() % 40, v3(NAN, 0, 0), v3(1e9f, -5, 0));
+            for (int k = 0x5c; k < 0xb00; k += 4)
+                if ((k < 0x84 || k > 0xf4) && rand() % 3 == 0) EC(o + k, uint32_t) = rand() & 1 ? (uint32_t)rand() % 60 : (uint32_t)rand() * 7919u;
+            if (rand() & 1) { float x[3] = {NAN, INFINITY, 1e30f}; memcpy(o + 0x84, x, 12); }
+            if (rand() % 4 == 0) EC(o + 0xa0, float) = NAN;
+        }
+        for (int k = 0; k < 30; k++) {
+            if (g_ncomps > 10 && rand() % 4 == 0) EC(g_comps + 0x58 * (10 + rand() % (g_ncomps - 10)) + 0x44, int32_t) = 0;
+            g_etranger = rand() % 9 == 0, g_pause = rand() % 15 == 0;
+            passer(20, (Mains){.boutons = (uint64_t)rand() & 0xffff, .rx = rand() % 65535 - 32767, .ry = rand() % 65535 - 32767, .lx = rand() % 65535 - 32767});
+            if (rand() % 3 == 0) tirer(F_LASER + rand() % 4, v3(1, 0, 0));
+            if (k % 10 == 0) peindre("bruit");
+        }
+    }
+    g_pause = g_etranger = 0;
+}
+
+int main(int n, char **v) {
+    g_dossier = n > 1 ? v[1] : NULL;
+    g_mem = mmap(NULL, MAIN_TAILLE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    g_ents = calloc(NB, 0xb8), g_comps = calloc(NB, 0x58), g_liens = calloc(NB, 16), g_moteur = calloc(1, 0x200), g_appli = calloc(1, 0x2000), g_vm = calloc(1, 0x100);
+    for (int f = 0; f < F_NB; f++) memcpy(g_mem + kFonctions[f].adresse, kFonctions[f].debut, 16);
+    strcpy((char *)g_mem + TYPE_ENNEMI, "enemy_base.vscript"), strcpy((char *)g_mem + VARIABLE_VITESSE, "sim.speed_factor");
+    strcpy((char *)g_mem + kProprietes[P_CIBLE].nom, "DBG_target"), strcpy((char *)g_mem + kProprietes[P_STICK].nom, "move_input");
+    strcpy((char *)g_mem + kProprietes[P_STICK_AJUSTE].nom, "move_input_adjusted");
+    uint8_t *h = calloc(1, 0x40);
+    EC(g_mem + 0xf0ac058, uint64_t) = adr(g_moteur), EC(g_moteur + 0xd0, uint64_t) = adr(g_ents), EC(g_moteur + 0xd8, uint64_t) = adr(g_comps);
+    EC(g_moteur + 0xe8, uint64_t) = adr(h), EC(h + 0x38, uint64_t) = adr(g_liens);
+    EC(g_vm + 0x30, uint64_t) = adr(g_appli), EC(g_appli + 0xa20, uint64_t) = adr(calloc(1, 64));
+    EC(g_appli + 0x147c, float) = 1 / 60.0f, EC(g_appli + 0x1484, float) = 1, EC(g_appli + 0x148c, float) = 1;
+    g_ctx = adr(g_vm);
+
+    const char *message = NULL;
+    // une fonction qui n'est pas celle attendue : la visée seule est retirée
+    g_mem[kFonctions[F_BOMBE].adresse] ^= 1;
+    VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && !g_vise_sure && g_ralenti_sur, "autre version du jeu : %d %d", g_vise_sure, g_ralenti_sur);
+    for (int i = 0; i < g_nrempl; i++) VOIR(g_rempl[i].fn != sur_vol && g_rempl[i].fn != sur_tir, "visée retirée, mais ses remplacements sont là");
+    g_mem[kFonctions[F_BOMBE].adresse] ^= 1;
+    g_nrempl = g_nimage = 0;
+    VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vise_sure && g_ralenti_sur, "chargé : %d %d", g_vise_sure, g_ralenti_sur);
+    VOIR(!reglage(R_VERROU) && !reglage(R_RALENTI), "éteints au départ");
+
+    essai_eteint();
+    essai_verrou();
+    essai_automatique();
+    essai_tirs();
+    essai_boss();
+    essai_ralenti();
+    essai_marque();
+    essai_bruit();
+    (void)g_mots_tires;
+    printf("greffon : %d vérifications, %d ratées\n", g_faits, g_rates);
+    return g_rates != 0;
+}
