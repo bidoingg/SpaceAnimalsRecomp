@@ -13,8 +13,8 @@
 #ifndef CIBLES_H
 #define CIBLES_H
 
-#define CIBLES_MAX 96
-#define REQUETE_MAX 512
+#define CIBLES_MAX 160
+#define REQUETE_MAX 4096   // enemy_base : tous les ennemis placés, ceux qui dorment aussi, les bonus, les déclencheurs
 
 // -------------------------------------------------------------------------------------------------------- lire le jeu
 
@@ -90,8 +90,12 @@ static int placer(SarCpu *c, uint64_t vm, uint64_t entite, V3 local, V3 *p, floa
     if (r.o[16] != 7) return 0;
     memcpy(&q, r.o, sizeof q);
     moteur(c, F_ECHELLE, vm, &e, &r);
-    if (r.o[16] != 6) return 0;
     memcpy(&s, r.o, sizeof s);
+    static int dit;
+    if (g_trace && !dit++) api->log("check scale: tag %d, (%.3f, %.3f, %.3f)", r.o[16], s.x, s.y, s.z);
+    const float a[3] = {fabsf(s.x), fabsf(s.y), fabsf(s.z)};
+    for (int i = 0; i < 3; i++)
+        if (!(a[i] > 0.01f && a[i] < 100)) s = v3(1, 1, 1);   // pas une échelle
     *p = plus(*p, q_tourner(q, v3(s.x * local.x, s.y * local.y, s.z * local.z)));
     *taille = (fabsf(s.x) + fabsf(s.y) + fabsf(s.z)) / 3;
     return fini(*p);
@@ -118,6 +122,8 @@ static const struct { uint32_t nom; uint8_t x; } kEspeces[] = {
     // les trois soutes du porteur, trouvées à travers lui ; des bases et des boucliers sans rien à blesser ; Great Fox
     {0x404c1872, X_RIEN}, {0x696c9de2, X_RIEN}, {0x396252b5, X_RIEN}, {0xd56351d6, X_RIEN}, {0xa2b5d040, X_RIEN},
     {0x5e62bc1a, X_RIEN}, {0x18f74d5c, X_RIEN}, {0xe6d13446, X_RIEN}, {0x78e8237a, X_RIEN}, {0xb3b9b57c, X_RIEN},
+    // le chef d'orchestre de Star Wolf, une base du cerveau d'Andross
+    {0x5ead1b7b, X_RIEN}, {0xda3a95dd, X_RIEN},
     // l'escadrille, le ravitaillement
     {0x0a51ade9, X_RIEN}, {0xb1c6c5ae, X_RIEN}, {0x8339cfde, X_RIEN}, {0x08352e80, X_RIEN}, {0xe4e452e8, X_RIEN},
     // des menaces auxquelles les auteurs n'ont pas donné de hauteur de visée : Aquas, Zoness, Titania, Macbeth, Secteur Z
@@ -163,6 +169,11 @@ static int espece(uint64_t type) {
         x = rang < (int)(sizeof kEspeces / sizeof *kEspeces) ? kEspeces[rang].x : X_RIEN;
     }
     vues[k].type = type, vues[k].nom = nom, vues[k].x = (uint8_t)x;
+    static int dites;
+    if (g_trace && dites < 300) {
+        const uint64_t s = lire_o(type + 0x13) & 0x60 ? lire64(type + 0x18) : type + 0x14;
+        dites++, api->log("check kind %08x %.40s: %d", nom, s >= 0x10000 && s < 0x800000000000ull ? (const char *)sar_guest_ptr(s) : "?", x);
+    }
     return x;
 }
 
@@ -188,6 +199,11 @@ static const struct { uint32_t nom; int genre; V3 ou; float rayon; } kPoints[] =
     {0x3e7a69a1, -1, {0, 0, 83}, 110},      // le marteau de Titania
     {0x024abf75, -1, {-3, 0, 168}, 90},     // l'aiguillage de Macbeth
 };
+static int a_un_point(uint32_t nom, int genre) {   // son rang dans cette table, plus un ; 0 : il n'y est pas
+    for (int i = 0; i < (int)(sizeof kPoints / sizeof *kPoints); i++)
+        if (kPoints[i].nom == nom && kPoints[i].genre == genre) return i + 1;
+    return 0;
+}
 
 // ------------------------------------------------------------------------------------------------- les boîtes, les parties
 
@@ -259,23 +275,27 @@ typedef struct {
     int vie;
     uint8_t ouverte;   // un tir y fait des dégâts en ce moment
     float malus;
+    uint8_t bombe;     // seulement une bombe ou l'explosion d'un tir chargé
 } Partie;
 #define PARTIES_MAX 20
 
-// Les parties d'un ennemi qui ne sont pas encore détruites. -1 : rien de noté sur lui.
+// Les parties d'un ennemi qui ne sont pas encore détruites. -1 : rien de noté sur lui, ou sa liste ne se lit pas.
 static int parties(SarCpu *c, uint64_t vm, uint64_t o, int x, Partie *p) {
     const int etat = lire_i(o + 0x5c), vie = lire_i(o + 0x35c);
     int n = 0;
-#define PARTIE(d, f, v, ouvre) do { const int v_ = (v); if (v_ > 0 && n < PARTIES_MAX) p[n++] = (Partie){(int16_t)(d), (int16_t)(f), v_, (ouvre) != 0, 0}; } while (0)
+#define LUE(l) do { if (!(l).n) return -1; } while (0)
+#define PARTIE(d, f, v, ouvre) do { const int v_ = (v); if (v_ > 0 && n < PARTIES_MAX) p[n++] = (Partie){(int16_t)(d), (int16_t)(f), v_, (ouvre) != 0, 0, 0}; } while (0)
     switch (x) {
     case X_GRANGA: {   // dos, bras, tête, jambes ; le dos le tue
         static const uint8_t ou[] = {29, 26, 27, 28, 24, 25};
         const Liste l = liste(o, 0x4b8);
+        LUE(l);
         for (int i = 0; i < 6 && etat != 7; i++) PARTIE(i, i, element(l, ou[i]), 1);
         break;
     }
     case X_CREUSEUR: {   // sept cœurs derrière des trappes
         const Liste l = liste(o, 0x5d8), taille = liste(o, 0x620);
+        LUE(l);
         for (int i = 0; i < 4; i++)
             PARTIE(i, i, element(l, i), etat >= 2 && etat <= 19 && (lire_o(o + 0x41f) & 1 || element_f(taille, i) > 0.5f));
         PARTIE(4, 4, element(l, 4), element_f(taille, 4) > 0.5f);
@@ -293,27 +313,30 @@ static int parties(SarCpu *c, uint64_t vm, uint64_t o, int x, Partie *p) {
     }
     case X_SOUCOUPE: {   // quatre trappes, puis le noyau
         const Liste l = liste(o, 0x510), angle = liste(o, 0x528);
+        LUE(l);
         for (int i = 0; i < 4; i++) PARTIE(i, i, element(l, i), etat >= 6 && element_f(angle, i) > 5);
         if (etat >= 9) PARTIE(4, 7, lire_i(o + 0x3d8), 1);
         break;
     }
     case X_BOLSE: {
         const Liste l = liste(o, 0x410);
+        LUE(l);
         for (int i = 0; i < 8; i++) PARTIE(i, i, element(l, i), etat == 2);
         break;
     }
     case X_GOLEMECH: {   // chaque membre a une ou deux boîtes ; il ne reste ensuite que le corps
         static const uint8_t de[] = {0, 2, 3, 5, 7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 27, 29, 33};
         const Liste l = liste(o, 0x5d0);
+        LUE(l);
         if (etat >= 2) PARTIE(27, 28, vie, 1);
         for (int i = 0; i < 17 && etat < 2; i++) PARTIE(de[i], de[i + 1] - 1, element(l, i), i != 14 || etat != 0);
         break;
     }
     case X_ANDROSS: {
         const int droite = lire_i(o + 0x3e0), gauche = lire_i(o + 0x3e4), attaque = lire_i(o + 0x3ec);
-        const int mains = droite > 0 || gauche > 0;
-        PARTIE(2, 2, droite, attaque == 0);
-        PARTIE(3, 3, gauche, attaque == 0);
+        const int mains = droite >= 0 || gauche >= 0;   // à 0, une main tient encore : il faut un coup de plus
+        PARTIE(2, 2, droite ? droite : 1, attaque == 0);
+        PARTIE(3, 3, gauche ? gauche : 1, attaque == 0);
         for (int i = 0; i < 2; i++) {
             if (mains) PARTIE(i, i, lire_i(o + 0x3e8), etat >= 2 && etat <= 9);
             else PARTIE(i, i, vie, etat <= 10 && lire_f(o + 0x474) < 0.01f);
@@ -334,7 +357,7 @@ static int parties(SarCpu *c, uint64_t vm, uint64_t o, int x, Partie *p) {
         }
         break;
     }
-    case X_SARUMARINE: {
+    case X_SARUMARINE: {   // les tirs n'y font rien, sauf au corps : il faut des bombes
         const uint64_t v = objet_lie(c, vm, o, 0x3d0, NULL);
         if (!v) return -1;
         const int d = lire_i(v + 0x58), g = lire_i(v + 0x5c), cd = lire_i(v + 0x60), cg = lire_i(v + 0x64), grue = lire_i(v + 0x68);
@@ -344,11 +367,14 @@ static int parties(SarCpu *c, uint64_t vm, uint64_t o, int x, Partie *p) {
         PARTIE(8, 8, cd, etat == 3);
         PARTIE(9, 9, cg, etat == 3);
         if (grue >= 2) PARTIE(7, 7, grue, etat == 5);
-        PARTIE(2, 6, vie, etat == 3 && d <= 0 && g <= 0 && cd <= 0 && cg <= 0 && grue < 2);
+        for (int i = 0; i < n; i++) p[i].bombe = 1;
+        const int corps = boite_boss(o, 2, 2) ? 2 : 5;   // 3 et 4 : les tuyaux
+        PARTIE(corps, corps == 2 ? 2 : 6, vie, etat == 3 && d <= 0 && g <= 0 && cd <= 0 && cg <= 0 && grue <= 0);
         break;
     }
     case X_GORAS: {   // quatre mains, puis le cœur
         const Liste l = liste(o, 0x628);
+        LUE(l);
         for (int i = 0; i < 4; i++) PARTIE(i, i, element(l, i), 1);
         PARTIE(85, 85, element(l, 4), lire_i(o + 0x3fc) != 0);
         break;
@@ -358,7 +384,7 @@ static int parties(SarCpu *c, uint64_t vm, uint64_t o, int x, Partie *p) {
         const int ouvert = !(garde == 0 || garde == 2 || garde == 3 || garde == 6 || (garde == 7 && etat == 2));
         PARTIE(2, 3, bd, ouvert);
         PARTIE(5, 6, bg, ouvert);
-        PARTIE(7, 8, vie, ouvert && bd <= 0 && bg <= 0);
+        PARTIE(8, 8, vie, ouvert && bd <= 0 && bg <= 0);
         break;
     }
     case X_BACOON: {   // sa coquille doit être ouverte ; les colonnes d'abord
@@ -377,42 +403,62 @@ static int parties(SarCpu *c, uint64_t vm, uint64_t o, int x, Partie *p) {
     }
     case X_WAGON: {
         const Liste l = liste(o, 0x5e8);
+        LUE(l);
         for (int i = 0; i < l.n && i < 8; i++) PARTIE(i + 1, i + 1, element(l, i), 1);
         break;
     }
     default: return -1;
     }
 #undef PARTIE
+#undef LUE
     return n;
 }
 
 // ------------------------------------------------------------------------------------------------------------ recenser
 
-typedef struct { Candidat *c; int n; } Releve;
+typedef struct { Candidat *c; int n; const Verrou *garde; } Releve;
 static void noter(Releve *r, Candidat k) {
-    if (r->n < CIBLES_MAX && fini(k.p)) r->c[r->n++] = k;
+    if (!fini(k.p)) return;
+    if (r->n < CIBLES_MAX) r->c[r->n++] = k;
+    else if (r->garde->actif && meme_cle(k.cle, r->garde->cle)) r->c[CIBLES_MAX - 1] = k;   // celle du moment, toujours
 }
 
-static void noter_parties(SarCpu *c, uint64_t vm, Releve *r, uint64_t fiche, int32_t gen, uint64_t o, const Partie *p, int n, int boss) {
+// detail : une cible par partie ; sinon une seule, sur la première qu'un tir blesse, ou à défaut sur la première
+static void noter_parties(SarCpu *c, uint64_t vm, Releve *r, uint64_t fiche, int32_t gen, uint64_t o, const Partie *p, int n, int boss, int detail) {
+    const int debut = r->n;
     for (int i = 0; i < n; i++) {
         uint64_t b = 0;
         if (boss) b = boite_boss(o, p[i].de, p[i].a);
         for (int k = p[i].de; !boss && !b && k <= p[i].a; k++) b = forme_dessous(entite_de(fiche), k);
-        Candidat q = {.cle = {fiche, gen, p[i].de}, .malus = p[i].ouverte ? p[i].malus : 1.5f, .vie = p[i].vie, .ferme = !p[i].ouverte};
-        if (b && centre_forme(c, vm, b, &q.p, &q.rayon)) noter(r, q);
+        Candidat q = {.cle = {fiche, gen, p[i].de}, .malus = p[i].ouverte ? p[i].malus : 1.5f, .vie = p[i].vie, .ferme = !p[i].ouverte, .bombe = p[i].bombe};
+        if (!detail) q.cle.partie = -1;
+        if (!detail && r->n > debut && (q.ferme || !r->c[debut].ferme)) continue;
+        if (!b || !centre_forme(c, vm, b, &q.p, &q.rayon)) continue;
+        if (!detail) r->n = debut;
+        noter(r, q);
     }
 }
 
 // Tous les ennemis que l'on peut viser depuis `axe`, et leurs parties. garde : la cible du moment, relevée où qu'elle soit.
 static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde, int par_parties, Candidat *sortie) {
-    Releve r = {sortie, 0};
-    uint64_t fiches[REQUETE_MAX];
+    Releve r = {sortie, 0, garde};
+    static uint64_t fiches[REQUETE_MAX];   // un seul fil à la fois
     struct { uint64_t vm, e, nom; uint32_t type, zero; uint64_t rien[8], sortie; int32_t place, zero2; uint64_t fin; } q = {
         .vm = vm, .e = lire64(g_main + 0xf0ac058), .nom = g_main + 0xc1bb2d2, .type = 0x8bea816f, .sortie = (uint64_t)(uintptr_t)fiches, .place = REQUETE_MAX};
     _Static_assert(sizeof q == 0x78 && offsetof(__typeof__(q), sortie) == 0x60 && offsetof(__typeof__(q), place) == 0x68, "requête du moteur");
     if (!bonne(q.e)) return 0;
     const int total = (int32_t)(uint32_t)api->call(c, fonction(F_REQUETE), 1, (uint64_t)(uintptr_t)&q);
     const int n = total < 0 ? 0 : total > REQUETE_MAX ? REQUETE_MAX : total;
+    static int dit_trop, dit_tous;
+    if (total > REQUETE_MAX && !dit_trop++) api->log("targets: %d enemies in the game, only %d looked at", total, REQUETE_MAX);
+    if (g_trace && !dit_tous++) {   // sans machine, la règle de visibilité du moteur ne s'applique pas
+        static uint64_t autres[REQUETE_MAX];
+        const uint64_t avec = q.vm, ou = q.sortie;
+        q.vm = 0, q.sortie = (uint64_t)(uintptr_t)autres;
+        const int tous = (int32_t)(uint32_t)api->call(c, fonction(F_REQUETE), 1, (uint64_t)(uintptr_t)&q);
+        q.vm = avec, q.sortie = ou;
+        api->log("check query: %d enemies seen from here, %d in all", total, tous);
+    }
     for (int i = 0; i < n; i++) {
         const uint64_t f = fiches[i];
         if (!bonne(f)) continue;
@@ -451,16 +497,20 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
                 const uint64_t os = objet_lie(c, vm, o, soutes[s].ref, &fs);
                 if (!os || lire_i(os + 0x5c) != 0 || lire_i(os + 0x35c) <= 0) continue;
                 reste++;
-                const Partie p = {soutes[s].no, soutes[s].no, lire_i(os + 0x35c), lire_f(o + soutes[s].angle) > 60, 0};
-                noter_parties(c, vm, &r, fs, lire_i(fs + 0x40), os, &p, 1, 1);
+                const Partie p = {soutes[s].no, soutes[s].no, lire_i(os + 0x35c), lire_f(o + soutes[s].angle) > 60, 0, 0};
+                noter_parties(c, vm, &r, fs, lire_i(fs + 0x40), os, &p, 1, 1, 1);
             }
             if (reste) continue;
         }
         Partie p[PARTIES_MAX];
-        const int np = par_parties && x >= X_WAGON ? parties(c, vm, o, x, p) : -1;
+        const int np = x >= X_WAGON ? parties(c, vm, o, x, p) : -1;
         const int avant = r.n;
-        if (np >= 0) noter_parties(c, vm, &r, f, gen, o, p, np, boss);
+        if (np >= 0) noter_parties(c, vm, &r, f, gen, o, p, np, boss, par_parties);
         if (np == 0 || r.n > avant) continue;   // détruit, ou relevé partie par partie
+        if (g_trace && x >= X_WAGON && x != X_BOSS && x != X_MECHBETH) {
+            static uint32_t dit;
+            if (dit != nom) dit = nom, api->log("check parts of %08x: %s", nom, np < 0 ? "its list can't be read" : "no box found");
+        }
 
         if (x == X_PORTE) {   // ses deux verrous : trois tirs l'ouvrent
             for (int s = 0; s < 2 && lire_i(o + 0x32c) < 3; s++) {
@@ -470,21 +520,23 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
             }
             continue;
         }
-        if (x == X_TOUR) k.vie = 100 - k.vie, k.ferme = lire_i(o + 0x5c) != 0, k.malus = k.ferme ? 1.5f : 0;   // il compte en montant
+        if (x == X_TOUR) {   // il compte en montant ; détruite, la tour reste là
+            if (lire_i(o + 0x5c) != 0) continue;
+            k.vie = 100 - k.vie;
+        }
         if (x == X_BOSS && k.vie <= 0) continue;
-        if ((boss || x == X_MECHBETH || x == X_LOCOMOTIVE || x == X_WAGON) && (par_parties || fabsf(hauteur) < 0.001f)) {   // sans détail : sa première boîte
-            const uint64_t b = boss ? boite_boss(o, 0, 100) : forme_dessous(ent, 0);
+        if ((boss || x == X_MECHBETH || x == X_LOCOMOTIVE || x == X_WAGON || x == X_MARQUE) && fabsf(hauteur) < 0.001f && !a_un_point(nom, genre)) {   // rien ne dit où le viser : sa première boîte
+            uint64_t b = boss ? boite_boss(o, 0, 100) : 0;
+            for (int s = 0; !boss && !b && s < 3; s++) b = forme_dessous(ent, s);
             if (b && centre_forme(c, vm, b, &k.p, &k.rayon)) {
                 noter(&r, k);
                 continue;
             }
         }
-        size_t s = 0;
-        const size_t ns = sizeof kPoints / sizeof *kPoints;
-        while (s < ns && (kPoints[s].nom != nom || kPoints[s].genre != genre)) s++;
+        const int s = a_un_point(nom, genre) - 1;
         float t;
-        if (s < ns ? !placer(c, vm, ent, kPoints[s].ou, &k.p, &t) : !position(c, vm, ent, &k.p)) continue;
-        if (s < ns) k.rayon = kPoints[s].rayon;
+        if (s >= 0 ? !placer(c, vm, ent, kPoints[s].ou, &k.p, &t) : !position(c, vm, ent, &k.p)) continue;
+        if (s >= 0) k.rayon = kPoints[s].rayon;
         else k.p.z += hauteur;   // comme get_target_position
         noter(&r, k);
     }
@@ -494,5 +546,10 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         dit = r.n;
     }
     return r.n;
+}
+// Est-il toujours là, et en vie ?
+static int en_vie(Cle k) {
+    const uint64_t o = objet_de(k.rec, k.gen);
+    return o && lire_i(o + 0x3c) == 2;
 }
 #endif

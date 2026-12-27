@@ -107,7 +107,18 @@ static void essai_verrou(void) {
     verrou_avancer(&v, &a, b, 3, 1, 0, 0);
     VOIR(v.cle.partie == 0 && v.vie == 40 && v.vie_max == 40, "partie 0, vie %d/%d", v.vie, v.vie_max);
     b[0].ferme = 1, b[0].malus = 1.5f, b[0].vie = 20;
-    VOIR(verrou_avancer(&v, &a, b, 3, 1, 0, 0) == V_CHANGE && v.cle.partie != 0, "refermée");
+    pas = 0, fait = 0;
+    while (pas < 60 && !(fait = verrou_avancer(&v, &a, b, 3, 1, 0, 0))) pas++;
+    VOIR(fait == V_CHANGE && v.cle.partie != 0 && pas >= 5 && pas < 12, "refermée : une autre après %d étapes", pas);
+    // une ouverture qui clignote ne fait pas sauter le verrou
+    b[0].ferme = 0, b[0].malus = 0;
+    v = (Verrou){0};
+    verrou_avancer(&v, &a, b, 3, 1, 0, 0);
+    for (int i = 0; i < 200; i++) {
+        b[0].ferme = i / 4 & 1, b[0].malus = b[0].ferme ? 1.5f : 0;
+        VOIR(verrou_avancer(&v, &a, b, 3, 1, 0, 0) == V_RIEN && v.cle.partie == 0, "elle clignote : étape %d", i);
+    }
+    b[0].ferme = 1, b[0].malus = 1.5f;
     b[1].ferme = b[2].ferme = 1, b[1].malus = b[2].malus = 1.5f;
     const int p = v.cle.partie;
     for (int i = 0; i < 100; i++) VOIR(verrou_avancer(&v, &a, b, 3, 1, 0, 0) == V_RIEN && v.cle.partie == p && v.ferme, "toutes fermées : elle reste");
@@ -124,6 +135,55 @@ static void essai_verrou(void) {
     a.d = unitaire(v3(1, -0.075f, 0));
     for (int i = 0; i < 30; i++) verrou_avancer(&v, &a, d, 2, 1, 1, 0);
     VOIR(v.cle.rec == d[1].cle.rec, "l'autre, une fois qu'on la vise");
+    // les coups de stick passent par toutes les cibles, puis reviennent ; à gauche défait à droite
+    a = (Axe){.o = v3(0, 0, 0), .d = v3(1, 0, 0), .portee = 9000, .laser = 5300, .rails = 1};
+    for (int k = 0; k < 300; k++) {
+        Candidat h[9];
+        const int n = 2 + rand() % 8;
+        for (int i = 0; i < n; i++) h[i] = cible(i, hasard(-40, 40), hasard(-15, 15), hasard(1000, 8500));
+        v = (Verrou){0};
+        if (verrou_avancer(&v, &a, h, n, 1, 0, 0) != V_PRIS) continue;
+        const uint64_t premiere = v.cle.rec;
+        int vues = 0, visibles = 0;
+        for (int i = 0; i < n; i++) visibles |= (ecart_angle(h[i].p, a.d) < 44) << i;
+        for (int i = 0; i < n; i++) verrou_avancer(&v, &a, h, n, 1, 0, 1), vues |= 1 << (v.cle.rec - 0x10000) / 8;
+        VOIR((vues & visibles) == visibles, "toutes : %x sur %x", vues, visibles);
+        while (v.cle.rec != premiere && n > 1) if (verrou_avancer(&v, &a, h, n, 1, 0, 1) != V_CHANGE) break;
+        VOIR(v.cle.rec == premiere, "on revient à la première");
+        if (verrou_avancer(&v, &a, h, n, 1, 0, 1) == V_CHANGE) verrou_avancer(&v, &a, h, n, 1, 0, -1);
+        VOIR(v.cle.rec == premiere, "droite puis gauche");
+    }
+    // un astéroïde : à la demande et en plein dans le réticule ; jamais de lui-même, ni avant un ennemi
+    {
+        Candidat r[2] = {cible(1, 3, 0, 2500), cible(2, -18, 0, 3000)};
+        r[0].malus = 0.6f;
+        v = (Verrou){0};
+        VOIR(verrou_avancer(&v, &a, r, 2, 1, 0, 0) == V_PRIS && v.cle.rec == r[1].cle.rec, "l'ennemi avant la roche");
+        v = (Verrou){0};
+        VOIR(verrou_avancer(&v, &a, r, 1, 1, 0, 0) == V_PRIS, "la roche, faute de mieux");
+        v = (Verrou){0};
+        VOIR(verrou_avancer(&v, &a, r, 1, 1, 1, 0) == V_RIEN, "jamais d'elle-même");
+        v = (Verrou){0};
+        for (int i = 0; i < 60; i++) verrou_avancer(&v, &a, NULL, 0, 1, 0, 0);
+        VOIR(verrou_avancer(&v, &a, r, 1, 1, 0, 0) == V_RIEN, "ni une fois l'appui passé");
+        // hors de portée des lasers : une autre, à portée, passe avant ; et rien de loin sur le côté
+        Candidat l[2] = {cible(1, 1, 0, 8000), cible(2, 5, 0, 4000)};
+        v = (Verrou){0};
+        VOIR(verrou_avancer(&v, &a, l, 2, 1, 0, 0) == V_PRIS && v.cle.rec == l[1].cle.rec, "celle qu'on peut toucher");
+        l[0] = cible(1, 25, 0, 8000);
+        v = (Verrou){0};
+        VOIR(verrou_avancer(&v, &a, l, 1, 1, 0, 0) == V_RIEN, "loin et de côté : rien");
+    }
+    // un coup de stick juste après avoir abattu la cible : de l'autre côté tout de suite
+    {
+        Candidat t3[3] = {cible(1, 0, 0, 3000), cible(2, 9, 0, 3000), cible(3, -9, 0, 3000)};
+        v = (Verrou){0};
+        verrou_avancer(&v, &a, t3, 3, 1, 0, 0);
+        a.morte = 1;
+        verrou_avancer(&v, &a, t3 + 1, 2, 1, 0, 0);
+        VOIR(verrou_avancer(&v, &a, t3 + 1, 2, 1, 0, 1) == V_CHANGE && v.cle.rec == t3[2].cle.rec, "à droite, la cible abattue");
+        a.morte = 0;
+    }
     // du hasard : jamais de plantage, jamais une cible hors de portée prise
     for (int k = 0; k < 20000; k++) {
         Candidat h[12];
@@ -228,6 +288,37 @@ static void essai_suivi(void) {
     }
 }
 
+// Ce qui vient droit sur le vaisseau : il passe à côté, sans quitter une cible qui garde ses distances
+static void essai_ecart(void) {
+    for (int k = 0; k < 60; k++) {
+        const float vite = k % 3 == 0 ? 0 : k % 3 == 1 ? -600 : -1500;
+        Nef n = {.genre = k % 5 == 4 ? BLUE_MARINE : ARWING, .avance = k % 5 == 4 ? 400 : 1200};
+        V3 p = v3(6000, hasard(-400, 400), hasard(-300, 300));
+        Suivi s = {0};
+        Ecart c = {0};
+        float pres = 1e9f, saut = 0, ax = 0, ay = 0;
+        for (int i = 0; i < 1500 && p.x > n.pos.x - 300; i++) {
+            float x = 0, y = 0;
+            const Vol e = vol(&n, 0, 0);
+            const V3 ou = ecarter(&c, n.pos, ligne(&n), p);
+            if (!suivre(&s, &e, 1, ou, 0.6f, &x, &y)) x = y = 0;
+            saut = fmaxf(saut, fmaxf(fabsf(x - ax), fabsf(y - ay))), ax = x, ay = y;
+            avancer(&n, x, y);
+            p = plus(p, v3(vite * ETAPE, 0, 0));
+            pres = fminf(pres, norme(moins(p, n.pos)));
+        }
+        VOIR(pres > 110, "essai %d : il passe à %.0f", k, pres);
+        VOIR(saut < 25, "essai %d : le stick saute de %.0f", k, saut);
+    }
+    Ecart c = {0};
+    for (int i = 0; i < 300; i++) {   // une cible que l'on poursuit : visée en plein
+        const V3 moi = v3(20.0f * (float)i, 0, 0), p = v3(20.0f * (float)i + 1500, 100, 50);
+        VOIR(norme(moins(ecarter(&c, moi, v3(1, 0, 0), p), p)) < 0.01f, "poursuite : écart à l'étape %d", i);
+    }
+    c = (Ecart){0};
+    for (int i = 0; i < 20000; i++) VOIR(fini(ecarter(&c, v3(hasard(-90, 90), 0, 0), unitaire(v3(hasard(-1, 1), hasard(-1, 1), 0)), i % 40 ? v3(hasard(-400, 400), hasard(-90, 90), 0) : v3(0, 0, 0))), "écart infini");
+}
+
 static void essai_ralenti(void) {
     const ReglageRalenti k = {0.45f, 4, 20};
     Ralenti r = {.f = 1, .reserve = 1};
@@ -255,6 +346,14 @@ static void essai_ralenti(void) {
     ralenti_avancer(&r, &sans, dt, 1, D_ENTRER, 0);
     for (int i = 0; i < 165 * 60; i++) ralenti_avancer(&r, &sans, dt, 1, D_RIEN, 0);
     VOIR(r.actif && r.f == 0.2f, "sans fin : %d %f", r.actif, r.f);
+    // abattre sans arrêt ne rend pas le ralenti sans fin, et ce qui est gagné n'est pas perdu
+    r = (Ralenti){.f = 1, .reserve = 1};
+    ralenti_avancer(&r, &k, dt, 1, D_ENTRER, 0);
+    t = 0;
+    while (r.actif && t < 60) ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0.02f), t += dt;
+    VOIR(t > 6 && t < 9, "en abattant tout, 4 s en durent %f", t);
+    for (int i = 0; i < 165; i++) ralenti_avancer(&r, &k, dt, 1, D_RIEN, 0);
+    VOIR(r.reserve > 0.3f, "le reste est versé après : %f", r.reserve);
     for (int i = 0; i < 50000; i++) {
         const ReglageRalenti h = {hasard(-1, 2), (float)(rand() % 5), hasard(1, 40)};
         ralenti_avancer(&r, &h, hasard(-0.1f, 3), rand() % 8 != 0, rand() % 3, hasard(0, 0.3f));
@@ -285,6 +384,7 @@ int main(void) {
     essai_tirs();
     essai_verrou();
     essai_suivi();
+    essai_ecart();
     essai_ralenti();
     essai_suite();
     printf("visee.h : %d vérifications, %d ratées\n", g_faits, g_rates);

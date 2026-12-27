@@ -18,6 +18,7 @@
 // le début de chaque fonction est comparé avant tout remplacement, et un écart retire la seule option concernée.
 //
 // RECOMP_EXTRAS_LOG=1 : réticule, coups au but, ennemis abattus, cibles, tirs et ralenti dans le journal (essais).
+// RECOMP_EXTRAS_DELAY=ms : le retard de l'image sur le jeu, pour poser les marques (essais ; 16 sinon).
 #include "icones.h"
 #include "plugin/sar_hud.h"
 #include "plugin/sar_ui.h"
@@ -207,6 +208,7 @@ static int marqueur(Toile *t, int genre, int style, int taille, float ms, float 
 
 static _Atomic uint64_t g_pilote_ms;               // la dernière étape du jeu où le joueur pilotait
 static atomic_int g_pilote;                        // pilotait-il à la dernière ?
+static _Atomic uint64_t g_autre_ms;                // la dernière étape où quelqu'un d'une autre machine pilotait aussi
 static atomic_int g_facteur = 1000;                // la vitesse du jeu en millièmes (ralenti)
 static _Atomic uint64_t g_app;                     // l'objet du moteur où la régler
 static atomic_int g_ralenti_appuis, g_ralenti_tenu;   // le bouton du ralenti : appuis comptés ; tenu
@@ -221,6 +223,8 @@ static int64_t age(uint64_t t, _Atomic uint64_t *quand) {
     return q ? (int64_t)(t - q) : INT64_MAX;
 }
 static int en_vol(uint64_t t) { return age(t, &g_pilote_ms) < 250; }   // ni menu, ni pause, ni cinématique
+// Une partie en ligne : ni ralenti, chaque machine y tient la même cadence, ni visée.
+static int a_plusieurs(uint64_t t) { return age(t, &g_autre_ms) < 10000; }
 
 static void signaler(int genre) {
     const uint64_t t = maintenant_ms();
@@ -404,7 +408,12 @@ static int il_pilote(SarCpu *c, uint64_t vm, uint64_t moi, int *mouvement, int *
     moteur(c, F_PROPRIETAIRE, vm, NULL, &racine);   // le vaisseau d'un autre (Battle Mode) a aussi son réticule
     if (racine.o[16] != 0x10 || !(racine.o[8] | racine.o[9])) return 0;
     moteur(c, F_LOCAL, vm, &racine, &v);
-    if (!(v.o[0] & 1)) return 0;
+    if (!(v.o[0] & 1)) {
+        const uint64_t t = maintenant_ms();
+        if (!a_plusieurs(t)) api->log("someone else is flying too: target lock and slow motion are off");
+        atomic_store(&g_autre_ms, t ? t : 1);
+        return 0;
+    }
     float pas;
     moteur(c, F_TEMPS, vm, NULL, &v);
     memcpy(&pas, v.o, sizeof pas);
@@ -524,13 +533,16 @@ static void sur_reticule(SarCpu *c) {
         const int bons = pilote && params && monde(c, vm, moi, params + 0x30, &pres) && monde(c, vm, moi, params + 0x48, &loin);
         const int vu = bons && projeter(c, vm, loin, ecran);   // en looping, le réticule sort de l'image
         atomic_store(&g_pilote, pilote);
+        static int32_t gen;
+        const int nouveau = pilote && bonne(fiche) && (fiche != atomic_load(&g_etat_joueur) || lire_i(fiche + 0x40) != gen);
+        if (nouveau) gen = lire_i(fiche + 0x40);
         if (pilote) {
             const uint64_t app = lire64(vm + 0x30);
             if (bonne(app)) atomic_store(&g_app, app);
             atomic_store(&g_etat_joueur, fiche);
             atomic_store(&g_pilote_ms, t ? t : 1);
         }
-        viser(c, vm, pilote, bons, pres, loin, vu ? ecran : NULL, ns);
+        viser(c, vm, pilote, nouveau, bons, pres, loin, vu ? ecran : NULL, ns);
         if (g_trace) {
             static uint64_t dernier;
             static int avant = -1;
@@ -776,12 +788,11 @@ static void courber(int32_t *px, int32_t *py, float e, int vif) {
 }
 
 // Un bouton que le mod prend au jeu : dès qu'il est tenu en vol, le jeu ne le voit plus jusqu'à ce qu'il soit relâché, même
-// si un menu s'ouvre entre-temps. Rend 1 s'il est tenu en vol.
-static int prendre_bouton(SarPad *p, uint64_t bouton, int vol, int *pris) {
-    if (!(p->buttons & bouton)) return *pris = 0;
-    if (vol) *pris = 1;
+// si un menu s'ouvre entre-temps. *pris : le mod l'a, et il est tenu.
+static void prendre_bouton(SarPad *p, uint64_t bouton, int vol, int *pris) {
+    if (!(p->buttons & bouton)) *pris = 0;
+    else if (vol) *pris = 1;
     if (*pris) p->buttons &= ~bouton;
-    return vol;
 }
 
 static void filtre(SarPad *p, void *user) {
@@ -789,7 +800,6 @@ static void filtre(SarPad *p, void *user) {
     if (p->player != 0) return;
     static uint64_t debut;      // le début des appuis du tir rapide
     static int etat;            // tir rapide : 0 bouton relâché, 1 il tire, 2 retenu jusqu'au relâchement
-    static int sens;            // direction tenue du stick droit : 0 aucune, 1 haut, 2 bas, 3 gauche, 4 droite, 5 autre cible
     const uint64_t t = maintenant_ms();
     const int vol = en_vol(t), souris = a_la_souris();
     // Le temps du jeu, pour ce qui se compte dans le sien : au ralenti, il avance moins vite que celui-ci.
@@ -798,6 +808,14 @@ static void filtre(SarPad *p, void *user) {
     const double f = atomic_load(&g_facteur) / 1000.0;
     jeu += (double)(avant_t && t - avant_t < 250 ? t - avant_t : 0) * f, avant_t = t;
     const uint64_t tj = (uint64_t)jeu;
+    // Au ralenti, il lit aussi la manette moins souvent : un appui bref y dure au moins une étape du jeu.
+    static uint64_t bas_avant, jusqu[16];
+    const uint64_t bas = p->buttons & 0xFFFF, neufs = bas & ~bas_avant;   // neufs : ceux qui viennent d'être appuyés
+    for (int b = 0; b < 16; b++) {
+        if (neufs & B(b)) jusqu[b] = t + (uint64_t)(22 / f);
+        else if (!(bas & B(b)) && vol && f < 0.95 && t < jusqu[b]) p->buttons |= B(b);
+    }
+    bas_avant = bas;
 
     static const uint64_t boutons[] = {0, B(SAR_PAD_ZR), B(SAR_PAD_ZL), B(SAR_PAD_R), B(SAR_PAD_L), B(SAR_PAD_STICK_L),
                                        B(SAR_PAD_STICK_R), B(SAR_PAD_A)};
@@ -825,45 +843,59 @@ static void filtre(SarPad *p, void *user) {
     // La visée et le ralenti. Le même bouton pour deux options : le tir rapide passe d'abord, puis la visée.
     static const uint64_t de_visee[] = {B(SAR_PAD_ZL), B(SAR_PAD_L), B(SAR_PAD_STICK_L), B(SAR_PAD_STICK_R), B(SAR_PAD_LEFT)};
     static const uint64_t de_ralenti[] = {B(SAR_PAD_STICK_R), B(SAR_PAD_STICK_L), B(SAR_PAD_LEFT), B(SAR_PAD_ZL), B(SAR_PAD_L)};
-    static int pris_v, pris_r, tenu_v, tenu_r;
-    const int mode = souris || !g_vise_sure ? 0 : reglage(R_VERROU);
-    uint64_t bv = mode ? de_visee[reglage(R_BOUTON_VERROU)] : 0, br = reglage(R_RALENTI) && g_ralenti_sur ? de_ralenti[reglage(R_BOUTON_RALENTI)] : 0;
+    static int pris_v, pris_r;
+    const int seul_a_bord = !a_plusieurs(t), mode = souris || !g_vise_sure || !seul_a_bord ? 0 : reglage(R_VERROU);
+    uint64_t bv = mode ? de_visee[reglage(R_BOUTON_VERROU)] : 0;
+    uint64_t br = reglage(R_RALENTI) && g_ralenti_sur && seul_a_bord ? de_ralenti[reglage(R_BOUTON_RALENTI)] : 0;
     if (bv == bouton) bv = 0;
     if (br == bouton || br == bv) br = 0;
-    const int clic = (p->buttons & (bv | br) & B(SAR_PAD_STICK_R)) != 0;   // avant d'être retiré
-    const int v = prendre_bouton(p, bv, vol, &pris_v), r = prendre_bouton(p, br, vol, &pris_r);
-    if (v && !tenu_v) atomic_fetch_xor(&g_verrou_mis, 1);
-    if (r && !tenu_r) atomic_fetch_add(&g_ralenti_appuis, 1);
-    tenu_v = v, tenu_r = r;
-    atomic_store(&g_verrou_tenu, v), atomic_store(&g_ralenti_tenu, r);
+    const int clic = (bas & (bv | br) & B(SAR_PAD_STICK_R)) != 0;
+    prendre_bouton(p, bv, vol, &pris_v), prendre_bouton(p, br, vol, &pris_r);
+    // Un appui compte à l'instant où il commence, en vol. Tenu, le bouton le reste pendant une pause ou un à-coup du jeu : la
+    // cible attend.
+    if (mode != 2) atomic_store(&g_verrou_mis, 0);
+    else if (vol && (neufs & bv)) atomic_fetch_xor(&g_verrou_mis, 1);
+    if (vol && (neufs & br)) atomic_fetch_add(&g_ralenti_appuis, 1);
+    atomic_store(&g_verrou_tenu, pris_v), atomic_store(&g_ralenti_tenu, pris_r);
 
+    // Le stick droit : une direction part une fois, et reste jusqu'à son retour au milieu.
+    static int sens;             // celle qui est partie : 0 aucune, 1 haut, 2 bas, 3 gauche, 4 droite, 5 autre cible
+    static int coup;             // gauche ou droite, en attente : un clic du stick peut encore l'annuler
+    static int attendre;         // un clic l'incline un peu : rien ne part avant qu'il soit revenu au milieu
+    static int au_milieu;        // il y est passé depuis que l'on vole : sinon, ni demi-tour ni looping
+    static int clic_avant;
+    static uint64_t penche, clic_ms, jusque;   // jusque : une figure reste appuyée au moins jusque-là
     if (!vol) {   // menus, cinématiques : le reste de la manette tel quel
-        sens = 0;
+        sens = coup = au_milieu = 0, clic_avant = clic;
         return;
     }
-
     const int gestes_du_jeu = reglage(R_STICK_DROIT) && !souris;
     if (gestes_du_jeu || mode) {
         static const uint64_t gestes[] = {0, B(SAR_PAD_X), B(SAR_PAD_B), B(SAR_PAD_DOWN), B(SAR_PAD_UP), 0};
-        static int attendre;        // un clic du stick l'incline un peu : rien ne part avant qu'il soit revenu au milieu
-        static uint64_t penche;     // depuis quand il est penché
         const int ax = abs(p->rx), ay = abs(p->ry), m = ax > ay ? ax : ay;
-        const int avant = sens;
-        if (m <= 18000) penche = t;
-        if (clic) attendre = 1;
+        const int avant = sens, clic_utile = ((bv | br) & B(SAR_PAD_STICK_R)) != 0;
+        int part = 0;
+        if (m <= 18000 && !coup) penche = t;
+        if (clic && !clic_avant) attendre = 1, clic_ms = t, coup = 0;
+        clic_avant = clic;
         if (m < 12000) {
-            sens = 0;                                  // une direction prise reste, jusqu'au retour du stick
-            if (!clic) attendre = 0;
-        } else if (!sens && !attendre && m > 18000) {
-            const int d = ay >= ax ? (p->ry > 0 ? 1 : 2) : (p->rx < 0 ? 3 : 4);
+            au_milieu = 1;
+            part = coup, coup = 0;   // parti et revenu avant l'échéance : il compte
+            if (!part && t >= jusque) sens = 0;
+            if (!clic || t - clic_ms >= 120) attendre = 0;
+        } else if (!sens && !attendre) {
+            if (m > 18000 && !coup) coup = ay >= ax ? (p->ry > 0 ? 1 : 2) : (p->rx < 0 ? 3 : 4);
             // Un demi-tour ne se rattrape pas : si le clic du stick sert, laisser à ce clic le temps d'arriver.
-            const int sur = !((bv | br) & B(SAR_PAD_STICK_R)) || d < 3 || t - penche >= 45;
-            // Une cible verrouillée : gauche et droite en changent, et ne font alors ni demi-tour ni looping.
-            if (d >= 3 && atomic_load(&g_verrouille)) {
-                if (sur) atomic_store(&g_geste, d == 3 ? -1 : 1), sens = 5;
-            } else if (gestes_du_jeu && sur) {
-                sens = d;
-            }
+            if (coup && (coup < 3 || !clic_utile || t - penche >= 45)) part = coup, coup = 0;
+        }
+        // Une cible verrouillée : gauche et droite en changent. Ni demi-tour ni looping non plus tant que le bouton en
+        // demande une, ou juste après avoir perdu la dernière (« Press on » reste mis d'un combat à l'autre).
+        const int demandee = (mode == 1 || mode == 3) ? pris_v : mode == 2 && atomic_load(&g_verrou_mis) && age(t, &g_verrouille_ms) < 1000;
+        if (part >= 3 && (atomic_load(&g_verrouille) || demandee || !au_milieu)) {
+            if (atomic_load(&g_verrouille) && au_milieu) atomic_store(&g_geste, part == 3 ? -1 : 1);
+            sens = 5, jusque = t;
+        } else if (part && gestes_du_jeu) {
+            sens = part, jusque = t + (uint64_t)(34 / f);
         }
         if (g_trace && sens != avant) api->log("right stick: move %d at %llu ms", sens, (unsigned long long)t);
         if (gestes_du_jeu) {
@@ -962,16 +994,18 @@ static void options_combat(const SarUiBuilder *b) {
     b->section(b, "Targeting");
     static const char *const modes[] = {"Off", "Hold the button", "Press on, press off", "Automatic"};
     static const char *const boutons[] = {"ZL (LT or L2)", "L (LB or L1)", "Left stick click", "Right stick click", "D-pad left"};
+    const int jeu = ui->host == SAR_UI_HOST_GAME;   // l'écran de démarrage ne sait pas encore ce que le jeu permet
+    if (jeu && !g_vise_sure) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
     choix(b, R_VERROU, "Target lock", "Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. While locked, flick "
           "the right stick left or right for the next target. Automatic: shots lean toward what you aim at, and holding the button locks and follows.", modes);
     const int sans = !reglage(R_VERROU);
     b->disabled(b, sans);
     choix(b, R_BOUTON_VERROU, "Lock button", "It no longer does what it did before: with ZL, tilt left with L.", boutons);
     if (visee >= 0 && visee == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
-    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Your stick always wins. 0: it never turns by itself.", 0, 100, 5, "%.0f %%");
+    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Your stick always wins. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
     curseur(b, R_FLECHIR, "Shot bending", "How far off a shot may leave and still go to the target. 0: shots go straight ahead.", 0, 20, 1, "%.0f degrees");
     curseur(b, R_PORTEE, "Lock range", "From how far away a target can be locked. Lasers reach about half of the normal range.", 50, 150, 10, "%.0f %%");
-    bascule(b, R_PARTIES, "Enemy parts", "On bosses, locks on to one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Off: the whole boss.");
+    bascule(b, R_PARTIES, "Enemy parts", "On bosses, locks on to one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss.");
     b->disabled(b, 0);
 
     b->section(b, "Slow motion");
@@ -979,7 +1013,8 @@ static void options_combat(const SarUiBuilder *b) {
     static const char *const boutons_r[] = {"Right stick click", "Left stick click", "D-pad left", "ZL (LT or L2)", "L (LB or L1)"};
     static const char *const durees[] = {"2 seconds", "3 seconds", "4 seconds", "6 seconds", "8 seconds", "12 seconds", "No limit"};
     static const char *const recharges[] = {"Slow", "Normal", "Fast"};
-    choix(b, R_RALENTI, "Slow motion", "Slows everything but the sound, to pick your shots. Leave it off for an online match.", modes_r);
+    if (jeu && !g_ralenti_sur) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
+    choix(b, R_RALENTI, "Slow motion", "Slows everything but the sound, to pick your shots. It does nothing in an online match.", modes_r);
     b->disabled(b, !reglage(R_RALENTI));
     choix(b, R_BOUTON_RALENTI, "Slow motion button", NULL, boutons_r);
     if (ralenti >= 0 && ralenti == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
@@ -1063,6 +1098,8 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     api = a;
     const char *trace = a->cfg_get("RECOMP_EXTRAS_LOG");
     g_trace = trace && *trace && *trace != '0';
+    const char *retard = a->cfg_get("RECOMP_EXTRAS_DELAY");
+    if (retard && *retard) g_retard_image = (int64_t)borne((float)atoi(retard), 0, 60) * 1000000;
     lire_reglages(lire_du_jeu, NULL);
     g_main = a->module_base("main");
 #ifdef _WIN32   // (ailleurs, le runtime n'a pas ce mode)

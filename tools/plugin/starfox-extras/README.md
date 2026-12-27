@@ -14,15 +14,22 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
 | Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
+| Target lock | Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button locks and follows). While locked, a flick of the right stick left or right picks the next target | off |
+| Follow strength, shot bending, lock range | How firmly the ship turns with the target (your stick always wins), how far off a shot may leave and still go to it, and from how far a target can be locked | 60 %, 10 degrees, 100 % |
+| Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
+| Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too | off; 45 %, 4 seconds |
 | Button icons | The buttons named in the game's texts look like those of the controller you hold: PlayStation, Xbox or Nintendo Switch, with your remapping. Or always one of the three, or the game's own icons whatever your mapping | match my controller |
 | Mission timer | The game's own timer, hidden on the console. Next start | off |
 | Black bars in cutscenes | Off: the cutscenes fill the height of the screen | on |
 | Developers' hidden menu | The Eclipse Debug menu: press minus on the main menu (mission select, unlocks) or in the pause menu (cheats). It writes to your save: copy your save folder first | off |
 
 The control options work only while you fly: menus and cutscenes get the controller as it is (a rapid fire button still
-held when a menu opens does nothing until you let go). With the runtime's mouse controls on, the game takes other
-controls from the first movement of the mouse until its window loses focus: rapid fire and the right stick's moves do nothing
-meanwhile. Turn rapid fire off before an online match.
+held when a menu opens does nothing until you let go). The buttons of the target lock and of slow motion no longer do what
+they did before: with ZL, tilt left with L. While the lock button is held, the right stick makes no U-turn or somersault, even
+with nothing left to lock on to; their own buttons still do. With the runtime's mouse controls on, the game takes other
+controls from the first movement of the mouse until its window loses focus: rapid fire, the target lock and the right stick's
+moves do nothing meanwhile. The target lock and slow motion turn themselves off while someone on another machine flies too;
+turn rapid fire off before an online match.
 
 ## Build and install
 
@@ -37,6 +44,10 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I 
 Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
 MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
 
+`essais/` has two test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
+vehicle), and `essai_jeu.c`, which runs the whole mod against a stand-in for the engine. The first lines of each say how to
+build it.
+
 ## How it works
 
 The game's scripts are called through pointers, so `override_address` sees them without a `hooks.txt`:
@@ -48,6 +59,22 @@ The game's scripts are called through pointers, so `override_address` sees them 
   flight (menus, pause, loading, cutscenes) the controller is left alone.
 - the HUD's hit counter reads `enemies_killed`: when it goes up, an enemy went down.
 
+The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the math, `combat.h` ties both to the game):
+
+- at each step of the reticle, the mod asks the engine for every `enemy_base` in the level, and keeps those that can be hurt:
+  a table by class says which bosses and enemies have parts, where, and when each is open.
+- the ship follows because the mod changes `move_input_adjusted` just before the vehicle's own update reads it: the game
+  still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
+  at the ship, the ship is led past it, not into it.
+- the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
+  shots and bombs know how to home: they get the target itself.
+- ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.
+
+Slow motion is the engine's own `sim.speed_factor`. The game still moves in steps of 1/60 s, with fewer of them, and the
+picture is interpolated between them. The sound keeps its speed. Explosions and sparks do too, unless the game is built with
+`main 0xb9b8bc0` in `hooks.txt`. The speed goes back to 1 as soon as no ship is flying, and when no script has run for 0.6 s
+(a loading screen, for instance).
+
 The button icons: the game only comes with those of the Switch. The mod draws the others itself when it starts (`icones.h`;
 nothing comes from the game or from another maker's files), hands them to the game in place of pictures it never shows
 on a PC (the buttons of a Nintendo 64 controller and of a single Joy-Con), then changes which picture each button name
@@ -56,7 +83,7 @@ button) shows three dots. A GameCube controller or a single Joy-Con gets the Xbo
 settings pages that show a whole Switch controller stay as they are.
 
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
-option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills and the reticle's position to the log.
+option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills, targets, shots and the reticle's position to the log.
 
 The hidden menu's "Hangar" button stays hidden: it loads a level that isn't in the game, and never ends.
 

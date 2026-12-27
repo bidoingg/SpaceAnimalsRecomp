@@ -66,12 +66,15 @@ typedef struct {
     float malus;     // 0 : une cible comme une autre ; plus haut : on lui en préfère une autre
     int vie;         // ce qu'il en reste, 0 : inconnu
     int ferme;       // rien n'y fait de dégâts pour l'instant (un boss entre deux ouvertures)
+    int bombe;       // seules une bombe ou l'explosion d'un tir chargé en font
 } Candidat;
 typedef struct {
     V3 o, d;        // d'où l'on vise, vers où (unitaire)
     float portee;   // au-delà, rien n'est une cible
+    float laser;    // jusqu'où portent les lasers ; 0 : inconnu
     int rails;      // 1 : sur un trajet, 0 : en zone ouverte
     int fige;       // looping, demi-tour : l'axe balaie le ciel, la cible n'est pas perdue pour autant
+    int morte;      // l'ennemi verrouillé n'existe plus : inutile d'attendre qu'il reparaisse
 } Axe;
 
 typedef struct {
@@ -79,9 +82,11 @@ typedef struct {
     Cle cle;
     V3 p, v;                  // le point visé, sa vitesse (unités par seconde du jeu)
     float rayon, angle, dist; // l'écart avec l'axe, la distance
-    int vie, vie_max, ferme;
+    int vie, vie_max, ferme, bombe;
     int hors, perdu, mieux;   // étapes de suite : hors du cône ; sans cible ; à côté d'une bien meilleure (automatique)
+    int close;                // étapes de suite où rien ne la blesse
     int age;                  // étapes depuis que cette cible est prise
+    int depuis;               // étapes depuis que le joueur demande un verrouillage
 } Verrou;
 
 enum { V_RIEN, V_PRIS, V_CHANGE, V_LACHE };   // ce qui vient de se passer
@@ -89,41 +94,52 @@ enum { V_RIEN, V_PRIS, V_CHANGE, V_LACHE };   // ce qui vient de se passer
 static inline int meme_ennemi(Cle a, Cle b) { return a.rec == b.rec && a.gen == b.gen; }
 static inline int meme_cle(Cle a, Cle b) { return meme_ennemi(a, b) && a.partie == b.partie; }
 
-// Le plus près de l'axe d'abord, puis le plus près tout court ; -1 : rien dans ce cône.
-static float note(const Axe *a, const Candidat *c) {
+// Le plus près de l'axe d'abord, puis le plus près tout court ; ce que les lasers n'atteignent pas passe après.
+static int trop_loin(const Axe *a, const Candidat *c, float l) { return a->laser > 0 && l - c->rayon > a->laser; }
+static float note(const Axe *a, const Candidat *c, int neuf) {
     const V3 d = moins(c->p, a->o);
-    return ecart_angle(d, a->d) / 20.0f + 0.35f * norme(d) / a->portee + c->malus;
+    const float l = norme(d);
+    return ecart_angle(d, a->d) / 20.0f + 0.35f * l / a->portee + (trop_loin(a, c, l) ? neuf ? 0.15f : 0.5f : 0) + c->malus;
 }
-static int meilleur(const Axe *a, const Candidat *c, int n, float cone, const Cle *seulement) {
+// Un astéroïde se vise, mais n'est pas un ennemi : pris seulement si le joueur le demande, en plein dans le réticule, et
+// qu'il n'y a rien d'autre.
+static int roche(const Candidat *c) { return c->malus >= 0.5f && !c->ferme; }
+// La meilleure cible du cône, -1 : rien. Hors de portée des lasers, un cône étroit : le vaisseau n'irait pas se tourner
+// vers ce qu'il ne peut pas toucher. neuf : le joueur vient de le demander, plutôt que le mod qui passe à la suivante.
+static int meilleur(const Axe *a, const Candidat *c, int n, float cone, const Cle *seulement, int neuf) {
     int b = -1;
     float s = 1e9f;
     for (int i = 0; i < n; i++) {
         if (seulement && !meme_ennemi(c[i].cle, *seulement)) continue;
         const V3 d = moins(c[i].p, a->o);
-        if (norme(d) > a->portee || ecart_angle(d, a->d) > cone) continue;
-        const float k = note(a, &c[i]);
+        const float l = norme(d), angle = ecart_angle(d, a->d);
+        if (l > a->portee || angle > (!seulement && cone > 15 && trop_loin(a, &c[i], l) ? 15 : cone)) continue;
+        if (roche(&c[i]) && (!neuf || angle > 8)) continue;
+        const float k = note(a, &c[i], neuf) + (roche(&c[i]) ? 9 : 0);
         if (k < s) s = k, b = i;
     }
     return b;
 }
-// La voisine d'un côté (sens : -1 à gauche, 1 à droite) : la plus proche par là, un peu plus loin si elle est plus haut
-// ou plus bas. Plus rien de ce côté : on repart de l'autre bord, et toutes finissent par passer.
+// La voisine d'un côté (sens : -1 à gauche, 1 à droite) : la suivante de ce côté, et tout au bout, on repart de l'autre
+// bord. L'ordre est toujours le même, de gauche à droite : toutes finissent par passer, et un coup de chaque côté ramène à
+// la même. Les roches, seulement s'il n'y a rien d'autre.
 static int voisine(const Axe *a, const Candidat *c, int n, const Verrou *v, int sens, float cone) {
     const V3 ici = moins(v->p, a->o);
     const float l0 = lacet_de(ici), t0 = tangage_de(ici);
-    int pres = -1, loin = -1;
-    float cout = 1e9f, tour = -1e9f;
-    for (int i = 0; i < n; i++) {
-        if (meme_cle(c[i].cle, v->cle) || c[i].ferme) continue;
-        const V3 d = moins(c[i].p, a->o);
-        if (norme(d) > a->portee || ecart_angle(d, a->d) > cone) continue;
-        const float dt = tangage_de(d) - t0, k = 0.6f * fabsf(dt) + 6.0f * c[i].malus;
-        float dl = -(float)sens * replier(lacet_de(d) - l0);   // positif : du côté demandé
-        if (fabsf(dl) < 0.4f) dl = dt * (float)sens > 0 ? 0.4f : -0.4f;   // l'une au-dessus de l'autre
-        if (dl > 0 && dl + k < cout) cout = dl + k, pres = i;
-        if (dl <= 0 && -dl - k > tour) tour = -dl - k, loin = i;
+    for (int roches = 0; roches < 2; roches++) {
+        int pres = -1, loin = -1;
+        float cout = 1e9f, tour = 1e9f;
+        for (int i = 0; i < n; i++) {
+            if (meme_cle(c[i].cle, v->cle) || c[i].ferme || roche(&c[i]) != roches) continue;
+            const V3 d = moins(c[i].p, a->o);
+            if (norme(d) > a->portee || ecart_angle(d, a->d) > cone) continue;
+            const float x = (float)sens * (replier(l0 - lacet_de(d)) + 0.01f * (tangage_de(d) - t0));
+            if (x > 0 && x < cout) cout = x, pres = i;
+            if (x <= 0 && x < tour) tour = x, loin = i;
+        }
+        if (pres >= 0 || loin >= 0) return pres >= 0 ? pres : loin;
     }
-    return pres >= 0 ? pres : loin;
+    return -1;
 }
 
 static void verrou_poser(Verrou *v, const Candidat *c) {
@@ -133,14 +149,15 @@ static void verrou_poser(Verrou *v, const Candidat *c) {
 }
 
 // Une étape du jeu. voulu : le joueur demande un verrouillage ; seul : c'est le mod qui le tient à jour de lui-même, et
-// il peut changer d'avis ; geste : -1 ou 1, passer à la voisine.
-static int verrou_avancer(Verrou *v, const Axe *a, const Candidat *c, int n, int voulu, int seul, int geste) {
+// il peut changer d'avis ; geste : -1 ou 1, passer à la voisine ; neuf : il vient d'appuyer, et cherche large.
+static int verrou_etape(Verrou *v, const Axe *a, const Candidat *c, int n, int voulu, int seul, int geste, int neuf) {
     if (!voulu) {
         const int avant = v->actif;
         *v = (Verrou){0};
         return avant ? V_LACHE : V_RIEN;
     }
-    const float cone = seul ? 14.0f : a->rails ? 34.0f : 42.0f;
+    // Ensuite, d'une cible abattue à la suivante, le vaisseau ne doit pas partir loin de lui-même.
+    const float cone = seul ? 14.0f : neuf ? (a->rails ? 34.0f : 42.0f) : (a->rails ? 22.0f : 32.0f);
     int fait = V_RIEN;
     if (v->actif) {
         int i = 0;
@@ -150,12 +167,13 @@ static int verrou_avancer(Verrou *v, const Axe *a, const Candidat *c, int n, int
             // une téléportation, une boîte déplacée par un script : pas une vitesse
             const V3 vit = v->age > 0 && norme(bond) < 250 ? fois(bond, 1 / ETAPE) : v3(0, 0, 0);
             v->v = v->age > 1 ? plus(fois(v->v, 0.75f), fois(vit, 0.25f)) : vit;
-            v->p = c[i].p, v->rayon = c[i].rayon, v->vie = c[i].vie, v->ferme = c[i].ferme, v->perdu = 0;
+            v->p = c[i].p, v->rayon = c[i].rayon, v->vie = c[i].vie, v->ferme = c[i].ferme, v->bombe = c[i].bombe, v->perdu = 0;
             if (v->vie > v->vie_max) v->vie_max = v->vie;
             v->age++;
         } else {
             v->perdu++;
         }
+        v->close = v->ferme && !v->perdu ? v->close + 1 : 0;
         const V3 d = moins(v->p, a->o);
         v->dist = norme(d), v->angle = ecart_angle(d, a->d);
         const int derriere = scalaire(d, a->d) < 0;
@@ -164,25 +182,33 @@ static int verrou_avancer(Verrou *v, const Axe *a, const Candidat *c, int n, int
         int suivante = -1;
         if (v->perdu) {
             // abattue, ou une partie refermée : d'abord une autre du même ennemi, puis une autre cible
-            if (v->perdu >= 9) suivante = meilleur(a, c, n, a->rails ? 47 : 70, &v->cle);
-            if (suivante < 0 && v->perdu >= 9) suivante = meilleur(a, c, n, cone, NULL);
+            if (geste) suivante = voisine(a, c, n, v, geste, a->rails ? 44 : 60);
+            const int assez = v->perdu >= (a->morte ? 4 : 9);
+            if (suivante < 0 && assez) suivante = meilleur(a, c, n, a->rails ? 47 : 70, &v->cle, 0);
+            if (suivante < 0 && assez) suivante = meilleur(a, c, n, cone, NULL, 0);
             if (suivante < 0 && v->perdu < 30) return V_RIEN;
             if (suivante < 0) v->actif = 0, fait = V_LACHE;
-        } else if (v->ferme) {
-            suivante = meilleur(a, c, n, a->rails ? 47 : 70, &v->cle);   // une partie vient de s'ouvrir ?
+        } else if (v->close >= 8) {   // (pas à la première étape : une ouverture qui hésite ferait sauter le verrou sans fin)
+            suivante = meilleur(a, c, n, a->rails ? 47 : 70, &v->cle, 0);   // une partie vient de s'ouvrir ?
             if (suivante >= 0 && (c[suivante].ferme || meme_cle(c[suivante].cle, v->cle))) suivante = -1;
         }
         if (v->actif && suivante < 0 && ((a->rails && derriere && !a->fige) || v->hors > (seul ? 12 : a->rails ? 21 : 300))) {
-            suivante = meilleur(a, c, n, cone, NULL);
+            suivante = meilleur(a, c, n, cone, NULL, 0);
             if (suivante >= 0 && meme_cle(c[suivante].cle, v->cle)) suivante = -1;
             if (suivante < 0) v->actif = 0, fait = V_LACHE;
         }
         if (v->actif && suivante < 0 && geste) suivante = voisine(a, c, n, v, geste, a->rails ? 44 : 60);
-        if (v->actif && suivante < 0 && seul && !geste) {   // nettement mieux pendant un cinquième de seconde
-            const int b = meilleur(a, c, n, cone, NULL);
-            const Candidat moi = {.p = v->p};
-            v->mieux = b >= 0 && !meme_cle(c[b].cle, v->cle) && note(a, &c[b]) < note(a, &moi) - 0.25f ? v->mieux + 1 : 0;
-            if (v->mieux > 12) suivante = b;
+        if (v->actif && suivante < 0 && seul && !geste && !v->perdu) {   // le joueur en vise une autre depuis un huitième de seconde
+            const int b = meilleur(a, c, n, cone, NULL, 0);
+            v->mieux++;
+            if (b < 0 || meme_cle(c[b].cle, v->cle)) {
+                v->mieux = 0;
+            } else {
+                const float angle = ecart_angle(moins(c[b].p, a->o), a->d);
+                const int dessus = c[b].malus <= c[i].malus && angle < 1.5f && angle < 0.4f * v->angle;   // en plein dessus
+                if (!dessus && note(a, &c[b], 0) >= note(a, &c[i], 0) - 0.25f) v->mieux = 0;
+            }
+            if (v->mieux > 8) suivante = b;
         }
         if (suivante >= 0) {
             verrou_poser(v, &c[suivante]);
@@ -190,7 +216,7 @@ static int verrou_avancer(Verrou *v, const Axe *a, const Candidat *c, int n, int
         }
     }
     if (!v->actif) {
-        const int b = meilleur(a, c, n, cone, NULL);
+        const int b = meilleur(a, c, n, cone, NULL, neuf && !seul);
         if (b < 0) {
             *v = (Verrou){0};
             return fait;
@@ -203,8 +229,14 @@ static int verrou_avancer(Verrou *v, const Axe *a, const Candidat *c, int n, int
         const V3 d = moins(v->p, a->o);
         v->dist = norme(d), v->angle = ecart_angle(d, a->d);
         for (int i = 0; i < n; i++)
-            if (meme_cle(c[i].cle, v->cle)) v->rayon = c[i].rayon, v->vie = c[i].vie, v->ferme = c[i].ferme;
+            if (meme_cle(c[i].cle, v->cle)) v->rayon = c[i].rayon, v->vie = c[i].vie, v->ferme = c[i].ferme, v->bombe = c[i].bombe;
     }
+    return fait;
+}
+static int verrou_avancer(Verrou *v, const Axe *a, const Candidat *c, int n, int voulu, int seul, int geste) {
+    const int depuis = voulu && !seul ? v->depuis + 1 : 0;
+    const int fait = verrou_etape(v, a, c, n, voulu, seul, geste, depuis <= 45);
+    v->depuis = depuis;
     return fait;
 }
 
@@ -255,6 +287,27 @@ typedef struct {
 } Vol;
 typedef struct { float poids, taux, avant; int connu; } Suivi;
 
+// Suivre ce qui vient droit sur soi mène dedans. À l'approche, on demande au vaisseau de passer à côté : les tirs, eux, sont
+// inclinés vers la cible. Le côté est choisi une fois : celui où la ligne de vol passe déjà, sinon par-dessus.
+typedef struct { float dist, vers; V3 cote; int connu, choisi; } Ecart;
+static V3 ecarter(Ecart *e, V3 pos, V3 axe, V3 cible) {
+    const V3 d = moins(cible, pos);
+    const float dist = norme(d);
+    if (e->connu && fabsf(e->dist - dist) < 250) e->vers += 0.15f * ((e->dist - dist) / ETAPE - e->vers);
+    else e->vers = 0;
+    e->connu = 1, e->dist = dist;
+    const float reste = e->vers > 200 ? dist / e->vers : 100, k = 1 - marche(1.1f, 2.6f, reste);   // secondes avant de l'atteindre
+    if (k <= 0) {
+        e->choisi = 0;
+        return cible;
+    }
+    if (!e->choisi) {
+        const V3 u = unitaire(d), ligne = moins(fois(axe, scalaire(d, axe)), d), l = moins(ligne, fois(u, scalaire(ligne, u)));
+        e->cote = norme(l) > 60 ? unitaire(l) : unitaire(moins(v3(0, 0, 1), fois(u, u.z))), e->choisi = 1;
+    }
+    return plus(cible, fois(e->cote, 230 * k));
+}
+
 // Une étape. Le stick ne donne pas une vitesse mais un angle par rapport au trajet (40,8 degrés au plus pour l'Arwing) : on
 // demande donc l'angle de la cible, et un peu plus tant que le vaisseau n'y est pas. En zone ouverte, le même angle fait
 // aussi virer. force : 0 à 1. Rend 1 et le stick à donner au vaisseau, ou 0 : laisser celui du joueur.
@@ -273,7 +326,7 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     s->connu = voulu, s->avant = lacet;
 
     // La force règle à la fois la fermeté, jusqu'où va le stick et, tout en bas de l'échelle, la part laissée au joueur.
-    const float ferme = 1 + 3 * force, plafond = 24 + 36 * force;
+    const float ferme = 1 + 3 * force, plafond = fminf(60, 24 + 60 * force);
     float vl, vt;   // angles voulus
     if (e->genre == ARWING && e->libre) vl = (2 + ferme) * el + s->taux / 1.35f, vt = rt + ferme * et;
     else vl = rl + ferme * el, vt = rt + ferme * et;
@@ -283,15 +336,16 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     else ax = -vl / 61.8f * 60, ay = (5 - vt) / 25 * 60;
     ax = borne(ax, -plafond, plafond), ay = borne(ay, -plafond, plafond);
 
-    // De près, l'angle s'emballe et l'on irait percuter la cible ; hors d'atteinte, on tirerait pour rien.
-    float veut = voulu && isfinite(ax) && isfinite(ay) ? borne(force * 1.7f, 0, 1) * marche(500, 1500, dist) : 0;
+    // De près, l'angle s'emballe. Le sous-marin va trois fois moins vite : il a encore le temps de passer à côté.
+    const float bas = e->genre == BLUE_MARINE ? 150 : 500, haut = e->genre == BLUE_MARINE ? 500 : 1500;
+    float veut = voulu && isfinite(ax) && isfinite(ay) ? borne(force * 1.7f, 0, 1) * marche(bas, haut, dist) : 0;
     if (!e->libre || e->genre != ARWING) veut *= 1 - marche(46, 60, fabsf(rl));
     s->poids += borne(veut - s->poids, -1 / 8.0f, 1 / 16.0f);
     if (s->poids <= 0.001f) {
         s->poids = 0;
         return 0;
     }
-    // Le joueur garde la main : stick à fond, le suivi s'efface, sauf s'il pousse justement vers la cible.
+    // Le joueur garde la main : le suivi s'ajoute à son stick, et s'efface à mesure qu'il pousse, sauf vers la cible.
     const float tenu = sqrtf(e->jx * e->jx + e->jy * e->jy) / 60;
     float accord = 0;
     const float err = sqrtf(el * el + et * et);
@@ -299,9 +353,9 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
         const float cx = -el / err, cy = -et / err;   // le sens du stick qui rapproche
         accord = marche(0.2f, 0.8f, (e->jx * cx + e->jy * cy) / (tenu * 60)) * marche(1.5f, 6, err);
     }
-    const float libre = 1 - marche(0.25f, 0.70f, tenu), w = s->poids * (accord > libre ? accord : libre);
-    *sx = borne(e->jx + w * (ax - e->jx), -60, 60);
-    *sy = borne(e->jy + w * (ay - e->jy), -60, 60);
+    const float libre = 1 - marche(0.15f, 0.65f, tenu), w = s->poids * (accord > libre ? accord : libre);
+    *sx = borne(e->jx + w * ax, -60, 60);
+    *sy = borne(e->jy + w * ay, -60, 60);
     return 1;
 }
 
@@ -317,6 +371,7 @@ typedef struct {
     float f;         // la vitesse du jeu en ce moment, 1 : normale
     float reserve;   // 0 à 1
     float repos;     // secondes avant que la réserve se remplisse
+    float gagne;     // ce que les coups au but ont rapporté et qui n'y est pas encore versé
     int actif;
 } Ralenti;
 
@@ -326,7 +381,11 @@ enum { D_RIEN, D_ENTRER, D_SORTIR };
 static int ralenti_avancer(Ralenti *r, const ReglageRalenti *k, float dt, int permis, int demande, float gain) {
     const int avant = r->actif, sans_fin = k->duree <= 0;
     dt = borne(dt, 0, 0.25f);
-    r->reserve = borne(r->reserve + gain * (r->actif ? 0.5f : 1.0f), 0, 1);
+    // Au ralenti, les coups au but ne rendent jamais plus de la moitié de ce qui part : la durée choisie garde un sens, et
+    // le reste est versé après.
+    r->gagne = borne(r->gagne + gain * (r->actif ? 0.5f : 1.0f), 0, 0.5f);
+    const float verse = fminf(r->gagne, r->actif && !sans_fin ? 0.5f * dt / k->duree : dt);
+    r->gagne -= verse, r->reserve = borne(r->reserve + verse, 0, 1);
     if (!permis) r->actif = 0;
     else if (demande == D_SORTIR) r->actif = 0;
     else if (demande == D_ENTRER && (sans_fin || r->reserve >= RESERVE_MIN)) r->actif = 1;
@@ -359,7 +418,8 @@ typedef struct {
 } Endroit;
 typedef struct { uint64_t t0, t1; Endroit a, b; } Suite;   // les deux dernières étapes : quand (ns), où
 
-#define RETARD_IMAGE 16000000   // ns entre une étape du jeu et la première image qui la montre, étape de retard déduite
+// ns entre une étape du jeu et la première image qui la montre, étape de retard déduite
+static int64_t g_retard_image = 16000000;
 
 static void suite_ajouter(Suite *s, uint64_t t, const Endroit *e) {
     s->t0 = s->t1, s->a = s->b, s->t1 = t, s->b = *e;
@@ -369,7 +429,7 @@ static void suite_ajouter(Suite *s, uint64_t t, const Endroit *e) {
 static Endroit suite_lire(const Suite *s, uint64_t t) {
     const uint64_t pas = s->t1 - s->t0;
     if (!s->t0 || pas == 0 || pas > 250000000u || s->a.qui != s->b.qui || s->a.dedans != s->b.dedans) return s->b;
-    const float k = 1 + borne((float)((int64_t)(t - s->t1) - RETARD_IMAGE) / (float)pas, -1, 1);
+    const float k = 1 + borne((float)((int64_t)(t - s->t1) - g_retard_image) / (float)pas, -1, 1);
     Endroit e = s->b;
     e.x = s->a.x + (s->b.x - s->a.x) * k, e.y = s->a.y + (s->b.y - s->a.y) * k;
     e.r = s->a.r + (s->b.r - s->a.r) * (k < 1 ? k : 1);
