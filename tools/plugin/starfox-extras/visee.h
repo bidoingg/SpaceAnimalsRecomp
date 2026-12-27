@@ -110,6 +110,8 @@ enum { V_RIEN, V_PRIS, V_CHANGE, V_LACHE };   // ce qui vient de se passer
 
 static inline int meme_ennemi(Cle a, Cle b) { return a.rec == b.rec && a.gen == b.gen; }
 static inline int meme_cle(Cle a, Cle b) { return meme_ennemi(a, b) && a.partie == b.partie; }
+#define ZONE 200   // casse : l'aile gauche d'un vaisseau de Star Wolf, puis la droite ; pas des boîtes du jeu
+static inline int zone(Cle k) { return k.partie >= ZONE; }
 
 // Le plus près de l'axe d'abord, puis le plus près tout court ; ce que les lasers n'atteignent pas passe après.
 static int trop_loin(const Axe *a, const Candidat *c, float l) { return a->laser > 0 && l - c->rayon > a->laser; }
@@ -140,23 +142,40 @@ static int meilleur(const Axe *a, const Candidat *c, int n, float cone, const Cl
 // La voisine d'un côté (sens : -1 à gauche, 1 à droite) : la suivante de ce côté, et tout au bout, on repart de l'autre
 // bord. L'ordre est toujours le même, de gauche à droite : toutes finissent par passer, et un coup de chaque côté ramène à
 // la même. Les roches, seulement s'il n'y a rien d'autre.
-static int voisine(const Axe *a, const Candidat *c, int n, const Verrou *v, int sens, float cone) {
-    const V3 ici = moins(v->p, a->o);
+// qui : 1, parmi les parties de l'ennemi verrouillé ; -1, parmi les autres, sans les roches ; 0, toutes. tour_ : au bout, repartir.
+static int voisine_parmi(const Axe *a, const Candidat *c, int n, const Verrou *v, V3 depuis, int sens, float cone, int qui, int tour_) {
+    const V3 ici = moins(depuis, a->o);
     const float l0 = lacet_de(ici), t0 = tangage_de(ici);
-    for (int roches = 0; roches < 2; roches++) {
+    for (int roches = 0; roches < (qui < 0 ? 1 : 2); roches++) {
         int pres = -1, loin = -1;
         float cout = 1e9f, tour = 1e9f;
         for (int i = 0; i < n; i++) {
             if (meme_cle(c[i].cle, v->cle) || c[i].ferme || c[i].cachee || roche(&c[i]) != roches) continue;
+            if (qui && meme_ennemi(c[i].cle, v->cle) != (qui > 0)) continue;
             const V3 d = moins(c[i].p, a->o);
             if (norme(d) > a->portee || ecart_angle(d, a->d) > cone) continue;
             const float x = (float)sens * (replier(l0 - lacet_de(d)) + 0.01f * (tangage_de(d) - t0));
             if (x > 0 && x < cout) cout = x, pres = i;
             if (x <= 0 && x < tour) tour = x, loin = i;
         }
+        if (!tour_) loin = -1;
         if (pres >= 0 || loin >= 0) return pres >= 0 ? pres : loin;
     }
     return -1;
+}
+static int voisine(const Axe *a, const Candidat *c, int n, const Verrou *v, int sens, float cone) {
+    int ailes = zone(v->cle), lui = -1;
+    for (int i = 0; i < n; i++)
+        if (meme_ennemi(c[i].cle, v->cle)) {
+            if (zone(c[i].cle)) ailes = 1;
+            else lui = i;
+        }
+    if (!ailes) return voisine_parmi(a, c, n, v, v->p, sens, cone, 0, 1);
+    // Ses ailes ne sont dans la liste que tant qu'il est verrouillé, et tout près de lui : les siennes d'abord. Un autre, plus haut
+    // ou plus bas mais du même côté, les cacherait toujours. Puis les autres, dans leur ordre à eux : à partir de son milieu.
+    int i = voisine_parmi(a, c, n, v, v->p, sens, cone, 1, 0);
+    if (i < 0) i = voisine_parmi(a, c, n, v, lui >= 0 ? c[lui].p : v->p, sens, cone, -1, 1);
+    return i >= 0 ? i : voisine_parmi(a, c, n, v, v->p, sens, cone, 0, 1);
 }
 
 static void verrou_poser(Verrou *v, const Candidat *c) {

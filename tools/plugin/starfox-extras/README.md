@@ -19,7 +19,7 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
-| Breakable parts | On the enemy you lock on to, in slow motion or always: red marks what kills it, yellow what cripples it. Flick the right stick left or right to pick a part, then shoot. The ships of the Star Wolf team have two wings and their engines. Bosses show the parts a shot can hurt right now | off |
+| Breakable parts | On the enemy you lock on to, in slow motion or always: red marks what kills it, yellow what cripples it. Flick the right stick left or right to pick a part, then shoot. The ships of the Star Wolf team have two wings that break, and engines that take more damage. Bosses show the parts that can be hurt right now | off |
 | Hits to break a wing, turning lost, engine damage | For the Star Wolf team only. A charged shot or a bomb counts as three hits. A broken wing smokes; the ship turns slower and no longer rolls or loops. While the engines are picked, a shot does more damage than elsewhere, but never the last point: that one is the game's | 3; 40 %; 200 % |
 | Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
 | Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield, boost, ring and bomb gauges go too, in this view only. High can cover the foot of a boss's health bar | raised; no |
@@ -99,7 +99,8 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
 The parts that break (`casse.h`):
 
 - the Star Wolf team's ships have one collision box, and the game doesn't say where a shot went in. So a hit counts for the part
-  the player picked: the mod reads the hit the game has just counted, and only those of the player on the locked ship.
+  the player has picked when the shot lands: the mod reads the hit the game has just counted, and only those of the player on
+  the locked ship. When the mod locks by itself, no part is picked.
 - the mod runs around the update of the script `wolf`, for the four ships of the team only (the same script flies others). With
   a wing broken it clears what starts a roll or a loop (a shot coming in, the game's own lock on the ship, the swerve) and holds
   the turning speed under the one the script asks for. The turn back toward the fight stays, and a move already begun ends.
@@ -107,7 +108,8 @@ The parts that break (`casse.h`):
   to the tip of the wing, and lets go when the ship goes down.
 - a ship whose life goes up again starts a new fight, with its wings back. Nothing is saved.
 - the model doesn't change: the wing smokes, but stays in place.
-- on bosses, nothing is written: the marks only show the parts `cibles.h` knows.
+- on bosses, nothing is written: the marks only show the parts `cibles.h` knows. Red is for the part that carries the boss's own
+  life in this phase of the fight.
 
 The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h` draws):
 

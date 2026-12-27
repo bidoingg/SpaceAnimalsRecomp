@@ -1159,8 +1159,9 @@ static void options_casse(const SarUiBuilder *b) {
     b->section(b, "Breakable parts");
     b->disabled(b, !reglage(R_VERROU));
     choix(b, R_CASSE, "Show the parts", "Marks the parts of the enemy you lock on to. Red: kills it. Yellow: cripples it. Flick the right stick left or right to pick one, then shoot. "
-          "Star Wolf's ships have wings and engines to break; bosses show the parts you can hurt right now. Needs Target lock, above.", quand);
+          "Star Wolf's ships have two wings to break, and engines that take more damage; bosses show the parts that can be hurt right now. Needs Target lock, above.", quand);
     if (reglage(R_CASSE) == 1 && !reglage(R_RALENTI)) b->text(b, SAR_UI_TONE_WARN, "Slow motion is off, above: turn it on, or pick Always here.");
+    if (reglage(R_CASSE) && !reglage(R_PARTIES)) b->text(b, SAR_UI_TONE_WARN, "Enemy parts is off, above: a boss shows one mark only.");
     if (jeu && reglage(R_CASSE) && g_vise_sure && !g_loup_sur) b->text(b, SAR_UI_TONE_WARN, "Star Wolf's parts are not available: something in this version of the game is not where it should be. The log says what.");
     b->disabled(b, !reglage(R_VERROU) || !reglage(R_CASSE));
     curseur(b, R_AILE, "Hits to break a wing", "Star Wolf only. A charged shot or a bomb counts as three. A broken wing smokes, and that ship no longer rolls or loops.", 1, 8, 1, "%.0f");

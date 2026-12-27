@@ -106,6 +106,7 @@ static float vie_de(const Verrou *v) {
     static struct { Cle cle; int boite, max; } vues[48];   // d'un boss pris en entier, c'est la vie de la partie visée
     static unsigned n;
     if (v->vie_max <= 0 || v->vie < 0) return -1;
+    if (zone(v->cle)) return borne((float)v->vie / fmaxf((float)reglage(R_AILE), 1), 0, 1);   // casse : son plein est un réglage, qui peut changer
     unsigned k = 0;
     while (k < 48 && !(vues[k].max && vues[k].boite == v->boite && meme_cle(vues[k].cle, v->cle))) k++;
     if (k == 48) k = n++ % 48, vues[k].cle = v->cle, vues[k].boite = v->boite, vues[k].max = v->vie_max;
@@ -137,6 +138,7 @@ static Endroit montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Verrou *
 }
 
 static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, int seul, const Candidat *k, int n, uint64_t ns);   // casse.h
+static void casse_verrou(Verrou *v, const Candidat *k, int n);
 // À chaque passage du réticule du joueur. bons : ses deux cadres sont connus ; ecran : où est le lointain, NULL hors de l'image.
 // nouveau : un autre vaisseau que la dernière fois (un niveau commence) ; rien ne reste verrouillé.
 static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau, int bons, V3 pres, V3 loin, const float *ecran, uint64_t ns) {
@@ -207,6 +209,7 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
             axe_dit = ns;
         }
         const int vus = voulu || finir ? recenser(c, vm, &a, &v, reglage(R_PARTIES), cibles) : 0, n = voulu ? vus : 0;   // il compte aussi les obstacles
+        casse_verrou(&v, cibles, n);   // casse
         const uint64_t vaisseau = n || finir || v.actif ? objet_lie(c, vm, moi, 0x50, NULL) : 0, armes = vaisseau ? objet_lie(c, vm, vaisseau, 0x100, NULL) : 0;
         if (armes && g_trace) dire_constantes(armes);
         if (armes) regarder(c, vm, armes, &a, &v, cibles, n);

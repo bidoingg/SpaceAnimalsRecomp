@@ -153,6 +153,42 @@ static void essai_verrou(void) {
         if (verrou_avancer(&v, &a, h, n, 1, 0, 1) == V_CHANGE) verrou_avancer(&v, &a, h, n, 1, 0, -1);
         VOIR(v.cle.rec == premiere, "droite puis gauche");
     }
+    // des vaisseaux à ailes, souvent l'un au-dessus de l'autre : elles ne sont dans la liste que pour celui qui est verrouillé. De
+    // chacun, un coup de chaque côté mène à ses ailes ; et en allant toujours du même côté, tous passent
+    for (int k = 0; k < 400; k++) {
+        V3 p[5];
+        float cap[5];
+        const int n = 1 + rand() % 5, sens = k & 1 ? 1 : -1;
+        for (int i = 0; i < n; i++) p[i] = fois(unitaire(v3(1, tanf(hasard(-3, 3) * (float)(i % 3) / DEG), tanf(hasard(-15, 15) / DEG))), hasard(1500, 8000)), cap[i] = hasard(-60, 60) / DEG;
+#define VAISSEAUX(h, m) do { \
+        m = 0; \
+        for (int i = 0; i < n; i++) { \
+            h[m] = (Candidat){.cle = {0x10000u + 8u * (uint64_t)i, 1, -1}, .p = p[i], .rayon = 70, .vie = 100}, m++; \
+            for (int j = 0; j < 2 && v.actif && v.cle.rec == 0x10000u + 8u * (uint64_t)i; j++) \
+                h[m] = h[m - 1 - j], h[m].cle.partie = h[m].boite = ZONE + j, h[m].malus = 0.15f, h[m].p = plus(p[i], v3(36 * sinf(cap[i]) * (float)(2 * j - 1), -36 * cosf(cap[i]) * (float)(2 * j - 1), 0)), m++; \
+        } \
+    } while (0)
+        Candidat h[8];
+        int m, vus = 0;
+        v = (Verrou){0};
+        VAISSEAUX(h, m);
+        VOIR(verrou_avancer(&v, &a, h, m, 1, 0, 0) == V_PRIS && v.cle.partie == -1, "un vaisseau, en entier d'abord");
+        for (int i = 0; i < 3 * n + 1; i++) {
+            const uint64_t lui = v.cle.rec;
+            vus |= 1 << (lui - 0x10000) / 8;
+            if (v.cle.partie == -1) {
+                Verrou w = v;
+                VAISSEAUX(h, m);
+                VOIR(verrou_avancer(&w, &a, h, m, 1, 0, sens) == V_CHANGE && w.cle.rec == lui && w.cle.partie == (sens > 0 ? ZONE + 1 : ZONE), "de ce côté, son aile : %d", w.cle.partie);
+                w = v;
+                VOIR(verrou_avancer(&w, &a, h, m, 1, 0, -sens) == V_CHANGE && w.cle.rec == lui && w.cle.partie == (sens > 0 ? ZONE : ZONE + 1), "de l'autre, l'autre : %d", w.cle.partie);
+            }
+            VAISSEAUX(h, m);
+            verrou_avancer(&v, &a, h, m, 1, 0, sens);
+        }
+        VOIR(vus == (1 << n) - 1, "tous les vaisseaux : %x sur %d", vus, n);
+    }
+#undef VAISSEAUX
     // un astéroïde : à la demande et en plein dans le réticule ; jamais de lui-même, ni avant un ennemi
     {
         Candidat r[2] = {cible(1, 3, 0, 2500), cible(2, -18, 0, 3000)};

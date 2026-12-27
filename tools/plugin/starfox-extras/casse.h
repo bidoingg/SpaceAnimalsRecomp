@@ -32,7 +32,7 @@ typedef struct {
     int coups[2];            // reçus par chaque aile
     int cassees;             // un bit par aile
     uint64_t quand[2];       // et depuis quand (ns)
-    struct { int etat, essais; Cle cle; } fumee[2];
+    struct { int etat, essais, fois; Cle cle; } fumee[2];   // fois : combien demandées
 } Blesse;
 static Blesse g_blesses[8];   // sous g_mx ; ils ne sont jamais plus de quatre
 
@@ -68,9 +68,10 @@ static int casse_montree(void) {
 // ------------------------------------------------------------------------------------------------------ choisir une partie
 
 // Appelée par recenser() pour chaque vaisseau de ce script. L'ennemi entier (k), déjà noté, tient lieu de réacteurs : c'est lui
-// que l'on verrouille d'abord. Une aile choisie le reste quand le ralenti finit.
+// que l'on verrouille d'abord. Une aile choisie le reste quand le ralenti finit, mais pas quand le mod verrouille de lui-même : les
+// tirs ne comptent alors pour aucune.
 static void casse_zones(SarCpu *c, uint64_t vm, Releve *r, uint64_t entite, const Candidat *k, float hauteur, int p_no) {
-    if (!reglage(R_CASSE) || !g_loup_sur || p_no < 4 || p_no > 7) return;
+    if (!reglage(R_CASSE) || !g_loup_sur || p_no < 4 || p_no > 7 || (reglage(R_VERROU) == 3 && !atomic_load(&g_verrou_tenu))) return;
     const int montree = casse_montree();
     Blesse b;
     blesse_lire(k->cle, &b);
@@ -87,20 +88,32 @@ static void casse_zones(SarCpu *c, uint64_t vm, Releve *r, uint64_t entite, cons
     }
 }
 
-// Ce qui tue un boss, plutôt que ce qui l'affaiblit
-static int est_le_coeur(int x, int partie) {
+// L'aile choisie n'est plus dans la liste (cassée, ou le bouton lâché) : le verrou passe au vaisseau dans la même étape. Il ne faut pas
+// qu'il soit « perdu » un moment : les tirs partiraient droit, et le jeu oublierait la cible d'un tir chargé.
+static void casse_verrou(Verrou *v, const Candidat *k, int n) {
+    if (!v->actif || !zone(v->cle)) return;
+    for (int i = 0; i < n; i++)
+        if (meme_cle(k[i].cle, v->cle)) return;
+    v->cle.partie = -1;
+}
+
+// Ce qui tue un boss, plutôt que ce qui l'affaiblit : ce qui porte sa propre vie, dans parties(). La même boîte en porte parfois une
+// autre dans une phase d'avant.
+static int est_le_coeur(uint64_t o, int x, int partie) {
     switch (x) {
-    case X_GRANGA: case X_SPYBORG: case X_GORGON: return partie == 0;
+    case X_GRANGA: case X_GORGON: return partie == 0;
+    case X_SPYBORG: return partie == 0 && lire_i(o + 0x3d4) == 2;
     case X_SHOGUN: return partie == 1;
     case X_SOUCOUPE: return partie >= 4;
-    case X_GOLEMECH: return partie == 27;
-    case X_ANDROSS: return partie < 2;            // les yeux ; 2 et 3 : les mains
+    case X_GOLEMECH: return partie == 27 && lire_i(o + 0x5c) >= 2;
+    case X_ANDROSS: return partie < 2 && lire_i(o + 0x3e0) < 0 && lire_i(o + 0x3e4) < 0;   // les yeux, une fois les mains (2 et 3) détruites
     case X_SARUMARINE: return partie == 2 || partie == 5;
     case X_GORAS: return partie == 85;
     case X_VULCAIN: return partie == 8;
     case X_BACOON: return partie == 18;
     case X_CREUSEUR: case X_BOLSE: case X_CERVEAU: case X_LOCOMOTIVE: return 1;
-    default: return 0;                            // les soutes du porteur, les wagons
+    case X_PORTEUR: return 1;                     // la coque, quand ses soutes sont détruites
+    default: return 0;                            // ses soutes (X_RIEN), les wagons
     }
 }
 
@@ -140,8 +153,9 @@ static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *
         Blesse b;
         Coque q;
         blesse_lire(v->cle, &b);
+        const int vit = lire_i(o + 0x3c) == 2 && lire_o(o + 0xf4) & 1 && !(lire_o(o + 0x51d) & 1);   // comme recenser() : abattu, il n'a plus de marques
         const int eclat = (b.quand[0] && ns - b.quand[0] < ECLAT) || (b.quand[1] && ns - b.quand[1] < ECLAT);
-        if (g_loup_sur && p_no >= 4 && p_no <= 7 && (montree || eclat) && ent && repere(c, vm, ent, &q.p, &q.q, &q.s)) {
+        if (g_loup_sur && vit && p_no >= 4 && p_no <= 7 && (montree || eclat) && ent && repere(c, vm, ent, &q.p, &q.q, &q.s)) {
             const Endroit e = montrer(c, vm, vaisseau, &(Verrou){.cle = v->cle, .p = q.p, .rayon = 40}, a);
             q.r = e.r / 40;
             if (e.dedans) {
@@ -160,12 +174,15 @@ static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *
         }
     } else if (montree) {
         const int x = espece(lire64(o));
-        for (int i = 0; i < n && m.n < MARQUES_MAX; i++) {   // les soutes du porteur, elles, ne sont d'aucune espèce
-            if (!meme_ennemi(k[i].cle, v->cle) || k[i].ferme || k[i].cle.partie < 0 || (x < X_WAGON && !k[i].grand)) continue;
+        for (int i = 0; i < n && m.n < MARQUES_MAX; i++) {
+            // Les soutes du porteur sont des ennemis à part, d'aucune espèce : les trois ensemble
+            const uint64_t lui = x == X_RIEN && k[i].grand ? objet_de(k[i].cle.rec, k[i].cle.gen) : 0;
+            if (!(lui && espece(lire64(lui)) == X_RIEN) && !meme_ennemi(k[i].cle, v->cle)) continue;
+            if (k[i].ferme || (k[i].cle.partie < 0 && x != X_PORTEUR) || (x < X_WAGON && !k[i].grand)) continue;
             const Endroit e = montrer(c, vm, vaisseau, &(Verrou){.cle = k[i].cle, .p = k[i].p, .rayon = k[i].rayon}, a);
             if (!e.dedans) continue;
             Marque *q = &m.m[m.n++];
-            q->genre = MARQUE_POINT, q->rouge = (uint8_t)est_le_coeur(x, k[i].boite), q->choisie = meme_cle(k[i].cle, v->cle), q->cassee = 0, q->vue = 1;
+            q->genre = MARQUE_POINT, q->rouge = (uint8_t)est_le_coeur(o, x, k[i].boite), q->choisie = meme_cle(k[i].cle, v->cle), q->cassee = 0, q->vue = 1;
             suite_ajouter(&q->s[0], ns, &e);
         }
     }
@@ -193,11 +210,11 @@ static Valeur valeur_composant(Cle k) {
 // Avant son étape : ce qui déclenche un tonneau ou un looping. Une figure commencée se finit ; un demi-tour (8), que le script
 // demande pour revenir vers le combat, reste permis. Rend 1 si son état lui a été caché : à lui rendre après.
 static int retenir(SarCpu *c, uint64_t vm, uint64_t moi, const Valeur *lui, uint64_t fiche, int etat) {
+    if (lire_i(moi + 0x32c) < 3) ecrire_i(c, vm, lui, P_TEMPS1, 3);                // à 0, il fait un écart en tonneau, même pendant un demi-tour
     if (etat > 6) return 0;
     if (lire_i(moi + 0x4fc)) ecrire_i(c, vm, lui, P_FAISCEAU, 0);                  // un tir arrive : il l'esquive
     const int figure = lire_i(moi + 0x4f8);
     if (figure == 7 || figure == 10) ecrire_i(c, vm, lui, P_FIGURE, 0);
-    if (lire_i(moi + 0x32c) < 3) ecrire_i(c, vm, lui, P_TEMPS1, 3);                // à 0, il fait un écart en tonneau
     // Le verrou du jeu est sur lui : tous les 32 pas du compteur, il décide et roule dans la même étape
     const uint64_t joueur = objet_lie(c, vm, moi, 0x128, NULL), aide = objet_lie(c, vm, moi, 0x188, NULL);
     if (!joueur || !aide || lire_o(joueur + 0xf8) != 0x12 || lire64(joueur + 0xe8) != fiche || ((lire_i(aide + 0x94) + 1) & 31) > 1) return 0;
@@ -217,7 +234,7 @@ static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse 
             Valeur rien;
             c->x[8] = (uint64_t)(uintptr_t)&rien;
             api->call(c, fonction(F_FUMEE), 1, (uint64_t)(uintptr_t)&mot);
-            b->fumee[i].etat = FUMEE_CHERCHEE, b->fumee[i].essais = 0;
+            b->fumee[i].etat = FUMEE_CHERCHEE, b->fumee[i].essais = 0, b->fumee[i].fois++;
         }
         if (b->fumee[i].etat == FUMEE_CHERCHEE) {   // une requête ne la voit parfois qu'à l'étape suivante
             uint64_t f[32];
@@ -242,8 +259,8 @@ static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse 
             Valeur place;
             V3 p;
             float t;
-            if (!o) {
-                b->fumee[i].etat = FUMEE_PERDUE;
+            if (!o) {   // éteinte sans nous, par exemple l'option ôtée un moment : une autre, mais pas sans fin
+                b->fumee[i].etat = b->fumee[i].fois < 8 ? FUMEE_DEMANDEE : FUMEE_PERDUE, b->fumee[i].cle = (Cle){0};
                 if (g_trace) api->log("breakable parts: the smoke of wing %d is gone", i);
                 continue;
             }
@@ -283,6 +300,26 @@ static void compter(SarCpu *c, uint64_t vm, const Valeur *lui, Blesse *b, int ti
                           quoi, b->coups[0], b->coups[1], coups_qu_il_faut());
 }
 
+// Pour les vols d'essai : comment vole chacun des quatre, aile cassée ou non. Chaque vaisseau n'est lu que par sa propre étape.
+static void observer(uint64_t moi, const Blesse *b, int p_no, int avant, uint64_t ns) {
+    static struct { uint64_t qui, depuis; float lacet, tourne; int roule; } vus[4];
+    const int i = p_no - 4, apres = lire_i(moi + 0x5c), roule = lire_i(moi + 0x500) != 0;
+    const float lacet = lire_f(moi + 0x98);
+    if (vus[i].qui != b->cle.rec) {
+        api->log("check wolf %d: arrives, life %d", p_no, lire_i(moi + 0x348));
+        vus[i].qui = b->cle.rec, vus[i].depuis = ns, vus[i].lacet = lacet, vus[i].tourne = 0, vus[i].roule = roule;
+    }
+    if (fini(v3(lacet, 0, 0))) vus[i].tourne += fabsf(replier(lacet - vus[i].lacet)), vus[i].lacet = lacet;
+    if (apres != avant && apres >= 7 && apres <= 10)
+        api->log("check wolf %d: starts %s (state %d -> %d), wings broken %d", p_no, apres == 7 ? "a loop" : apres == 10 ? "a roll" : "a turn back", avant, apres, b->cassees);
+    if (roule && !vus[i].roule && apres != 7 && apres != 10) api->log("check wolf %d: starts %s (state %d, time1 %d), wings broken %d", p_no, apres == 8 ? "a swerve in a turn back" : "a swerve", apres, lire_i(moi + 0x32c), b->cassees);
+    vus[i].roule = roule;
+    if (ns - vus[i].depuis < 2000000000ull) return;
+    api->log("check wolf %d: life %d of %d, state %d, wings broken %d, turn speed %.2f of %.2f, turned %.1f degrees in %.1f s, smoke %d %d", p_no, lire_i(moi + 0x348), lire_i(moi + 0x510), apres, b->cassees,
+             lire_f(moi + 0x490), lire_f(moi + 0x494), vus[i].tourne, (double)(ns - vus[i].depuis) * 1e-9, b->fumee[0].etat, b->fumee[1].etat);
+    vus[i].depuis = ns, vus[i].tourne = 0;
+}
+
 // L'étape d'un vaisseau du script « wolf » (tick) : il décide, vire, avance, tire, puis reçoit les coups notés depuis la dernière.
 static void sur_loup(SarCpu *c) {
     uint64_t vm, garde[31];
@@ -309,6 +346,7 @@ static void sur_loup(SarCpu *c) {
         memcpy(c->x, garde, sizeof garde);
     }
     api->call_original(c);
+    if (g_trace && lire_i(moi + 0x3c) == 2) observer(moi, &b, p_no, etat, ns);
     if ((!connu && !touche) || objet_de(b.cle.rec, b.cle.gen) != moi) return;
     memcpy(garde, c->x, sizeof garde);
     if (cache && lire_i(moi + 0x5c) == ETAT_VIDE) ecrire_i(c, vm, &lui, P_ETAT, etat);
@@ -317,10 +355,9 @@ static void sur_loup(SarCpu *c) {
     if (vit && touche && de == 1 && reste < vie) compter(c, vm, &lui, &b, tir, vie - reste, reste, ns);   // de 1 : le joueur
     if (vit && b.cassees) {
         const float k = 1 - borne((float)reglage(R_VIRAGE), 0, 80) / 100.0f, vire = lire_f(moi + 0x494) * (b.cassees == 3 ? k * k : k);
-        if (vire > 0 && lire_f(moi + 0x490) > vire) ecrire_f(c, vm, &lui, P_VIRAGE, vire);
+        if (k < 1 && vire > 0 && lire_f(moi + 0x490) > vire) ecrire_f(c, vm, &lui, P_VIRAGE, vire);
         const uint64_t entite = entite_de(b.cle.rec);
         if (entite) fumer(c, vm, moi, entite, &b);
-        if (g_trace && lire_i(moi + 0x5c) != etat && lire_i(moi + 0x5c) >= 7) api->log("breakable parts: state %d -> %d with a broken wing", etat, lire_i(moi + 0x5c));
     }
     b.vie = lire_i(moi + 0x348), b.vu = ns;
     if (connu || b.cassees || b.coups[0] || b.coups[1]) blesse_poser(&b);
