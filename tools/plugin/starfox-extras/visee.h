@@ -3,7 +3,8 @@
 //
 //   - choisir une cible, la garder, passer à la voisine (Verrou) ;
 //   - incliner un tir vers elle (flechir, interception) ;
-//   - y mener doucement le vaisseau, sans jamais prendre le dessus sur le joueur (suivre) ;
+//   - aider le joueur à y mener le vaisseau, seulement là où il pousse déjà le stick (aider) ;
+//   - l'y mener sans lui (suivre), ce que le greffon ne fait pas tant que l'on n'en est pas sûr ;
 //   - ralentir le jeu, avec une réserve qui se vide et se remplit (Ralenti) ;
 //   - montrer au bon endroit, entre deux étapes du jeu, ce qui n'est calculé qu'à chaque étape (Suite).
 //
@@ -294,7 +295,7 @@ static int flechir(Q4 *q, V3 de, V3 vers, float max, float *angle) {
     return 1;
 }
 
-// -------------------------------------------------------------------------------------------------- suivre avec le vaisseau
+// ---------------------------------------------------------------------------------------- mener le vaisseau vers sa cible
 
 enum { ARWING, LANDMASTER, BLUE_MARINE };
 typedef struct {
@@ -329,9 +330,74 @@ static V3 ecarter(Ecart *e, V3 pos, V3 axe, V3 cible, float rayon, float vitesse
     return plus(cible, fois(e->cote, borne(fmaxf(230, rayon + 150) * fmaxf(1, e->vers / fmaxf(vitesse, 100)), 230, 700) * k));
 }
 
-// Une étape. Le stick ne donne pas une vitesse mais un angle par rapport au trajet (40,8 degrés au plus pour l'Arwing) : on
-// demande donc l'angle de la cible, et un peu plus tant que le vaisseau n'y est pas. En zone ouverte, le même angle fait
-// aussi virer. force : 0 à 1. Rend 1 et le stick à donner au vaisseau, ou 0 : laisser celui du joueur.
+// Le stick ne donne pas une vitesse mais un angle par rapport au trajet (40,8 degrés au plus pour l'Arwing) : on demande donc
+// l'angle de la cible, et un peu plus tant que le vaisseau n'y est pas. En zone ouverte, le même angle fait aussi virer.
+static void stick_pour(int genre, float vl, float vt, float *x, float *y) {
+    if (genre == ARWING) *x = -vl / 0.68f, *y = -vt / 0.68f;
+    else if (genre == BLUE_MARINE) *x = -vl / 0.70f, *y = -vt / 0.686f;
+    else *x = -vl / 61.8f * 60, *y = (5 - vt) / 25 * 60;
+}
+
+// Aider le joueur : il pousse vers la cible, et le vaisseau s'y pose. Au repos, ou poussé ailleurs, le stick reste le sien, et
+// l'aide n'ajoute ni n'ôte jamais plus que ce qu'il pousse lui-même : elle ne part pas sans lui, ne va pas contre lui, et ne le
+// mène nulle part où il n'aille déjà. Poussé bien plus loin qu'elle, le vaisseau s'y arrête un instant, puis passe.
+// Une étape. force : 0 à 1. Rend 1 et le stick (-60 à 60) à donner au vaisseau, ou 0 : laisser celui du joueur.
+typedef struct { float poids, taux, avant, dx, dy, patience, pose, lent, ox, oy; int connu; } Aide;   // dx, dy : ce qu'elle ajoute
+static int aider(Aide *s, const Vol *e, int voulu, V3 cible, float force, float *sx, float *sy) {
+    const V3 d = moins(cible, e->pos);
+    const float dist = norme(d), lacet = lacet_de(d), tangage = tangage_de(d), pousse = sqrtf(e->jx * e->jx + e->jy * e->jy), m = pousse / 60;
+    const float rl = replier(lacet - e->rail_lacet), rt = tangage - e->rail_tangage;
+    float el = replier(rl - e->lacet), et = rt - e->tangage;
+    if (e->genre == LANDMASTER) el = replier(lacet - lacet_de(e->axe)), et = tangage - tangage_de(e->axe);   // la tourelle
+    if (voulu && s->connu) s->taux += 0.12f * (borne(replier(lacet - s->avant) / ETAPE, -60, 60) - s->taux);
+    else s->taux = 0;
+    s->connu = voulu, s->avant = lacet;
+
+    // tx, ty : le stick qui garde la cible ; bx, by : celui qui y va et s'y pose. ux, uy : le sens où il pousse
+    const int ouvert = e->genre == ARWING && e->libre;
+    const float ferme = 1 + 3 * force;
+    const float vire = ouvert ? s->taux / 1.35f : 0;   // en zone ouverte, ce qu'il faut pour tourner avec elle
+    float tx, ty, bx, by, dx = 0, dy = 0;
+    stick_pour(e->genre, ouvert ? 2 * el : rl, rt, &tx, &ty);
+    stick_pour(e->genre, ouvert ? (2 + ferme) * el + vire : rl + ferme * el, rt + ferme * et, &bx, &by);
+    const float bas = e->genre == BLUE_MARINE ? 300 : 500, haut = e->genre == BLUE_MARINE ? 800 : 1500;
+    float veut = voulu && isfinite(tx + ty + bx + by) ? marche(bas, haut, dist) : 0;   // de près, l'angle s'emballe
+    if (!ouvert) veut *= 1 - marche(46, 60, fabsf(rl));
+    s->poids += borne(veut - s->poids, -1 / 8.0f, 1 / 8.0f);
+    s->lent += 0.1f * (pousse - s->lent);
+    if (voulu && veut > 0 && m > 0.03f) {
+        const float ux = e->jx / pousse, uy = e->jy / pousse, vers = tx * ux + ty * uy, loin = sqrtf(tx * tx + ty * ty);
+        const float cote = fabsf(tx * uy - ty * ux);   // 6 unités font 4 degrés
+        // Pousse-t-il vers elle ? Par la direction, ou, près du milieu, par ce qu'il reste sur le côté.
+        const float a = loin > 1 ? e->genre == LANDMASTER ? marche(0.55f, 0.85f, vers / loin) : marche(0.8f, 0.95f, vers / loin) : 0, b = 1 - marche(6, 15, cote);
+        const float accord = marche(-8, -1, vers) * (a > b ? a : b);
+        const float ex = borne(bx, -60, 60) - e->jx, ey = borne(by, -60, 60) - e->jy, long_ = ex * ux + ey * uy;
+        // Bien plus que ce qu'il faut pour la garder, c'est qu'il va plus loin : il s'arrête un instant sur la cible où il
+        // arrive, de quoi relâcher un peu, puis il passe. D'une cible déjà devant lui, il part sans être retenu ; posé sur elle
+        // depuis un moment, aussi, dès qu'il pousse plus. S'il pousse peu mais toujours du même côté, il part aussi : ox, oy est
+        // la moyenne de ce qu'il pousse de trop, presque nulle quand il corrige d'un côté puis de l'autre.
+        const float reste = -(el * ux + et * uy), trop = pousse - vers + vire / 0.68f * ux;   // reste : degrés à tourner dans ce sens
+        const float px = ux - tx / pousse, py = uy - ty / pousse, pn = fmaxf(1, sqrtf(px * px + py * py));
+        s->ox += ETAPE / 0.3f * (px / pn - s->ox), s->oy += ETAPE / 0.3f * (py / pn - s->oy);
+        const float exces = fmaxf(ouvert ? 0 : marche(0.6f, 0.8f, s->ox * ux + s->oy * uy), marche(12, 26, trop));
+        s->pose = fabsf(reste) < 3 ? s->pose + ETAPE : 0;
+        if (reste > 6) s->patience = fmaxf(s->patience, 0.4f * marche(4, 14, reste));
+        else if (reste < -6 || (s->pose > 0.5f && pousse - s->lent > 6)) s->patience = 0;
+        else s->patience = fmaxf(0, s->patience - ETAPE * exces);
+        const float tient = fmaxf(1 - exces, borne(s->patience / 0.15f, 0, 1));
+        dx = accord * ((long_ < 0 ? tient : 1) * long_ * ux + tient * (ex - long_ * ux));
+        dy = accord * ((long_ < 0 ? tient : 1) * long_ * uy + tient * (ey - long_ * uy));
+    } else s->patience = s->pose = s->ox = s->oy = 0;
+    s->dx += borne(dx * s->poids - s->dx, -9, 9), s->dy += borne(dy * s->poids - s->dy, -9, 9);   // sans à-coup
+    const float part = borne(force * 1.5f, 0, 1) * pousse, n = sqrtf(s->dx * s->dx + s->dy * s->dy);
+    if (!(n <= part)) s->dx = n > 0 ? s->dx * part / n : 0, s->dy = n > 0 ? s->dy * part / n : 0;   // jamais plus que sa poussée
+    if (!isfinite(s->dx + s->dy)) s->dx = s->dy = 0;
+    if (s->dx == 0 && s->dy == 0) return 0;
+    *sx = borne(e->jx + s->dx, -60, 60), *sy = borne(e->jy + s->dy, -60, 60);
+    return 1;
+}
+
+// Le mener sans lui. Même chose en retour.
 static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, float *sx, float *sy) {
     const V3 d = moins(cible, e->pos);
     const float dist = norme(d), lacet = lacet_de(d), tangage = tangage_de(d);
@@ -352,9 +418,7 @@ static int suivre(Suivi *s, const Vol *e, int voulu, V3 cible, float force, floa
     if (e->genre == ARWING && e->libre) vl = (2 + ferme) * el + s->taux / 1.35f, vt = rt + ferme * et;
     else vl = rl + ferme * el, vt = rt + ferme * et;
     float ax, ay;
-    if (e->genre == ARWING) ax = -vl / 0.68f, ay = -vt / 0.68f;
-    else if (e->genre == BLUE_MARINE) ax = -vl / 0.70f, ay = -vt / 0.686f;
-    else ax = -vl / 61.8f * 60, ay = (5 - vt) / 25 * 60;
+    stick_pour(e->genre, vl, vt, &ax, &ay);
     ax = borne(ax, -plafond, plafond), ay = borne(ay, -plafond, plafond);
     if (voulu) {
         if (s->poids > 0) ax = borne(ax, s->ax - 15, s->ax + 15), ay = borne(ay, s->ay - 15, s->ay + 15);   // d'un bord à l'autre en 8 étapes, comme un pouce

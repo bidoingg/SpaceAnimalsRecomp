@@ -14,10 +14,13 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
 | Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
-| Target lock | Locks on to the enemy nearest the reticle, and your shots go to it; you fly the ship. Orange mark: your lasers reach it; yellow: not yet (too far, or too far aside). Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button keeps the lock on one enemy). While locked, a flick of the right stick left or right picks the next target | off |
+| Target lock | Locks on to the enemy nearest the reticle, and your shots go to it. Orange mark: your lasers reach it; yellow: not yet (too far, or too far aside). Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button keeps the lock on one enemy). While locked, a flick of the right stick left or right picks the next target | off |
+| Steering help | While locked, push the left stick toward the enemy and the ship settles on it. It never turns without your push and never against it, adds nothing when you push elsewhere, lets go when something is in the way, and passes the enemy if you keep pushing well past it. 0: no help. Not in the cockpit view | 60 % |
 | Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
+| Breakable parts | On the enemy you lock on to, in slow motion or always: red marks what kills it, yellow what cripples it. Flick the right stick left or right to pick a part, then shoot. The ships of the Star Wolf team have two wings and their engines. Bosses show the parts a shot can hurt right now | off |
+| Hits to break a wing, turning lost, engine damage | For the Star Wolf team only. A charged shot or a bomb counts as three hits. A broken wing smokes; the ship turns slower and no longer rolls or loops. While the engines are picked, a shot does more damage than elsewhere, but never the last point: that one is the game's | 3; 40 %; 200 % |
 | Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
 | Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield, boost, ring and bomb gauges go too, in this view only. High can cover the foot of a boss's health bar | raised; no |
 | Targeting array | In the cockpit view, a pane of glass beside the reticle shows the locked target as it turns, its distance, the part you aim at, and the health of bosses and aces. It needs the target lock, so it does nothing with the mouse controls | off |
@@ -48,9 +51,9 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I 
 Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
 MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
 
-`essais/` has four test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
+`essais/` has five test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
 vehicle), `essai_jeu.c`, which runs the whole mod against a stand-in for the engine, `essai_cockpit.c`, which does the same for
-the cockpit view, and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
+the cockpit view, `essai_casse.c` for the parts that break, and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
 of each say how to build it.
 
 ## How it works
@@ -71,26 +74,40 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
 - an enemy behind a wall or a hill is not picked. That is the game's own test, the ray it casts before a charged shot locks on.
   When a pillar passes in front of the locked enemy the lock holds for 40 steps. A boss is never hidden, since it could be
   hidden by itself. If rays say that everything is hidden, the mod does without them.
-- following, where the ship turns with the target by itself, is built but not switched on: `SUIVRE` in `combat.h` is 0, so the
-  mod never touches the left stick. In long test flights with nobody steering it avoided walls, rocks and mines, but in the last
-  three the ship still touched the body of a long enemy once, and twice a creature that bursts when it dies. With `-DSUIVRE=1` on the compiler's command line it is there again, with its *Follow
-  strength* option. The next three points are about it.
-- the ship follows because the mod changes `move_input_adjusted` just before the vehicle's own update reads it: the game
-  still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
-  at the ship, the ship is led past it, not into it.
-- following must not steer into things. At each step the mod looks a bit more than a second of flight ahead, along the way the
-  ship would take: rays along the middle and all around the hull, two of them in a spiral so that the edge of a thin plate
-  can't slip between the others, for walls, arches, rocks and the ground, and the boxes of all loose objects nearby with their
-  speed for mines, asteroids, debris and other enemies. The submarine turns slowly and looks twice as far ahead in time. If
-  something is there, the ship is led past it on the side that is free and inside its lane, and if no side is, the mod lets
-  go. Where rays can't be cast, the lock works but the ship is not steered. The player's stick always wins.
-- when the target is gone while the ship is on its way around something, the mod finishes that: for 3 s (1.5 s once the button
-  is let go) it keeps the ship clear of what is straight ahead, the enemy just released included, and does nothing if the way
-  is free.
+- the steering help changes `move_input_adjusted` just before the vehicle's own update reads it: the game still flies the
+  ship, with its own speeds and limits. In this game the stick gives the angle of the ship to its path (in open areas, how fast
+  it turns), so the mod knows which stick points at the target. When the player's push goes that way, the mod adds or takes away
+  what is missing, never more than the push itself: at rest it does nothing, and it can't turn the ship around. Someone who
+  pushes much further than the target is held on it for 0.4 s when the ship arrives there from the side, and not at all when it
+  was already ahead or when the ship had settled on it, so that dodging stays free. A light push away from an enemy straight
+  ahead moves the ship too, once it has gone to the same side for about half a second.
+- the Landmaster gets the same help for its turret and for its body. With a wall ahead, only the turret keeps it.
+- the help must not steer into things. At each step the mod looks a bit more than a second of flight ahead, along the way to the
+  target: rays along the middle and all around the hull, two of them in a spiral so that the edge of a thin plate can't slip
+  between the others, for walls, arches, rocks and the ground, and the boxes of all loose objects nearby with their speed for
+  mines, asteroids, debris and other enemies. The submarine turns slowly and looks twice as far ahead in time. If something is
+  there, or where rays can't be cast, the player steers alone. The help also fades when the target is close.
+- the ship can also turn with the target by itself, going around what is in the way, but only in a test build (`-DSUIVRE=2` on
+  the compiler's command line; `-DSUIVRE=0` leaves the left stick alone). In long test flights with nobody steering it avoided
+  walls, rocks and mines, but in the last three the ship still touched the body of a long enemy once, and twice a creature that
+  bursts when it dies.
 - asteroids and door latches are only picked when the player presses right on one and no enemy is near.
 - the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
   shots and bombs know how to home: they get the target itself.
 - ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.
+
+The parts that break (`casse.h`):
+
+- the Star Wolf team's ships have one collision box, and the game doesn't say where a shot went in. So a hit counts for the part
+  the player picked: the mod reads the hit the game has just counted, and only those of the player on the locked ship.
+- the mod runs around the update of the script `wolf`, for the four ships of the team only (the same script flies others). With
+  a wing broken it clears what starts a roll or a loop (a shot coming in, the game's own lock on the ship, the swerve) and holds
+  the turning speed under the one the script asks for. The turn back toward the fight stays, and a move already begun ends.
+- the smoke is the one the game leaves behind a ship that goes down. The game ties it to the middle of the ship; the mod ties it
+  to the tip of the wing, and lets go when the ship goes down.
+- a ship whose life goes up again starts a new fight, with its wings back. Nothing is saved.
+- the model doesn't change: the wing smokes, but stays in place.
+- on bosses, nothing is written: the marks only show the parts `cibles.h` knows.
 
 The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h` draws):
 

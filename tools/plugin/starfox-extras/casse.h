@@ -142,7 +142,6 @@ static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *
         blesse_lire(v->cle, &b);
         const int eclat = (b.quand[0] && ns - b.quand[0] < ECLAT) || (b.quand[1] && ns - b.quand[1] < ECLAT);
         if (g_loup_sur && p_no >= 4 && p_no <= 7 && (montree || eclat) && ent && repere(c, vm, ent, &q.p, &q.q, &q.s)) {
-            q.p.z += lire_f(o + 0xa0);
             const Endroit e = montrer(c, vm, vaisseau, &(Verrou){.cle = v->cle, .p = q.p, .rayon = 40}, a);
             q.r = e.r / 40;
             if (e.dedans) {

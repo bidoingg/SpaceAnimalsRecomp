@@ -3,7 +3,7 @@
 //
 // Quatre moments, chacun sur le fil qui l'appelle :
 //   - viser(), à chaque passage du réticule du joueur : choisit et suit la cible, et dit où la montrer ;
-//   - sur_vol(), juste avant que le vaisseau lise ses commandes : tourne doucement le vaisseau vers elle ;
+//   - sur_vol(), juste avant que le vaisseau lise ses commandes : aide le joueur qui pousse vers elle ;
 //   - sur_tir(), à la naissance de chaque tir : l'incline vers elle ;
 //   - sur_presentation(), à chaque image : la vitesse du jeu, écrite de ce seul endroit, qui tourne aussi quand plus aucun
 //     script ne passe (chargement, menus) et la ramène alors à 1.
@@ -62,11 +62,12 @@ static _Atomic uint64_t g_verrouille_ms;                // la dernière fois qu'
 static atomic_int g_rapport = 1778;                     // largeur / hauteur de l'image, en millièmes
 static int g_son_visee[SONS_VISEE];
 
-// 0 : le greffon ne touche jamais au stick, le joueur mène seul. 1 : le vaisseau tourne avec sa cible, en évitant ce qui est
-// devant. Dans les vols d'essai, il lui est encore arrivé de toucher un long ennemi, ou ce qui éclate en mourant : pas
-// avant d'en être sûr.
+// AIDE : quand le joueur pousse vers sa cible, et que la voie est libre, le vaisseau s'y pose ; sans lui, rien.
+// SEUL : le vaisseau tourne avec sa cible tout seul, en évitant ce qui est devant. Dans les vols d'essai, il lui est encore
+// arrivé de toucher un long ennemi, ou ce qui éclate en mourant : seulement pour des essais (-DSUIVRE=2).
+enum { SANS, AIDE, SEUL };
 #ifndef SUIVRE
-#define SUIVRE 0
+#define SUIVRE AIDE
 #endif
 #define FINIR 180         // la cible perdue, combien d'étapes du jeu il garde le vaisseau de ce qui est devant : 3 s, plus au ralenti
 #define FINIR_LACHE 90    // et si le joueur a lâché le bouton
@@ -220,11 +221,12 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         if (!v.actif || seul || !n || fait != V_RIEN) ecart = (Ecart){0};
         const int tenue = v.actif && !seul;
         if (tenue) finir = 0;
-        else if (SUIVRE && etait.actif && !seul_avant && permis) finir = voulu && !seul ? FINIR : FINIR_LACHE;
+        else if (SUIVRE == SEUL && etait.actif && !seul_avant && permis) finir = voulu && !seul ? FINIR : FINIR_LACHE;
         if (!tenue && finir && a.vire > 0 && armes) {   // tout droit devant lui, comme si rien ne le menait : si c'est libre, il ne fait rien
             const Verrou devant = {.p = plus(a.o, fois(a.rails ? a.rail : a.d, 8000))};
             chercher_voie(c, vm, armes, &a, &devant, vitesse, 1, NULL, &s.voie);
-        } else if (!SUIVRE || !tenue || (!n && !v.perdu)) s.voie = (Voie){0};
+        } else if (SUIVRE == SANS || !tenue || (!n && !v.perdu)) s.voie = (Voie){0};
+        else if (SUIVRE == AIDE) chercher_voie(c, vm, armes, &a, &v, vitesse, 0, NULL, &s.voie);
         else chercher_voie(c, vm, armes, &a, &v, vitesse, w.genre != LANDMASTER, w.genre != LANDMASTER && reglage(R_FLECHIR) >= 8 ? &ecart : NULL, &s.voie);
         if (v.actif) {
             const Endroit e = montrer(c, vm, vaisseau, &v, &a);
@@ -322,8 +324,21 @@ static void laisse(int genre, int raison) {   // une ligne toutes les 2 s au plu
     api->log("check ship %d: left alone, %s (%u times)", genre, dits[raison], n[raison]);
     dernier[raison] = t, n[raison] = 0;
 }
+// (essais) Un joueur, quand personne ne tient la manette : il pousse le stick vers la cible, à fond de loin et moins de près,
+// avec 180 ms de retard et un pouce qui n'est pas instantané.
+static void joueur_d_essai(const Vise *s, int vise, V3 pos, float xy[2]) {
+    static float vu[11][2], pouce[2];
+    static unsigned k;
+    float *q = vu[k++ % 11];
+    for (int i = 0; i < 2; i++) xy[i] = pouce[i] += 0.12f * (q[i] - pouce[i]);
+    const V3 d = moins(s->v.p, pos);
+    q[0] = vise ? -replier(lacet_de(d) - lacet_de(s->axe)) : 0, q[1] = vise ? -(tangage_de(d) - tangage_de(s->axe)) : 0;
+    const float err = sqrtf(q[0] * q[0] + q[1] * q[1]), cran = err > 12 ? 1 : err > 5 ? 0.6f : err > 2 ? 0.3f : 0.15f;
+    for (int i = 0; i < 2; i++) q[i] = err > 0.01f && err < 1000 ? q[i] / err * cran : 0;
+}
 static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static Suivi suivi;
+    static Aide aide;
     uint64_t fiche = 0;
     const uint64_t etat = objet_lie(c, vm, moi, 0xa0, &fiche);
     if (!etat || fiche != atomic_load(&g_etat_joueur)) {   // pas le vaisseau du joueur
@@ -339,8 +354,9 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     static uint64_t lequel;
     static int32_t lequel_gen;
     static float bouclier;   // (essais) ce qu'il en restait
+    static float caisse;     // 0 à 1 : ce que la caisse du Landmaster reçoit de ce que sa tourelle, elle, a toujours
     if (lequel != fiche || lequel_gen != lire_i(fiche + 0x40))   // un autre vaisseau n'hérite de rien
-        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, bouclier = 0;
+        lequel = fiche, lequel_gen = lire_i(fiche + 0x40), suivi = (Suivi){0}, aide = (Aide){0}, bouclier = caisse = 0;
     const int arwing = genre == ARWING;   // au-delà de +0x1cb, l'état de chaque véhicule a ses propres champs
     const uint64_t ns = maintenant_ns();
     Vaisseau w = {.ns = ns, .genre = genre, .libre = arwing && lire_i(etat + 0x1cc) == 1, .pos = lire_v(moi + 0x1cc),
@@ -372,26 +388,31 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         : lire_i(etat + 0x7c) == 1 ? "cockpit view"   // la vue intérieure filtre et tourne le stick à sa façon
         : souris ? "mouse" : !lire_stick(c, vm, &commandes, stick) ? "no stick" : NULL;
     if (refus) stick[0] = stick[1] = 0;
+    else if (g_joueur) joueur_d_essai(&s, vise, w.pos, stick);
     // La cible perdue, il finit d'écarter le vaisseau de ce qui est devant (voir viser).
     const int finit = (!s.v.actif || s.seul) && s.voie.detour && s.pilote && frais(ns, s.ns) && reglage(R_VERROU);
     // Le vaisseau suit une copie de ce stick (-60 à 60) : c'est elle que l'on remplace.
     Vol e = {.genre = genre, .libre = w.libre, .pos = w.pos, .axe = s.axe, .tangage = lire_f(moi + 0x1ac), .lacet = lire_f(moi + 0x1b0),
              .rail_tangage = lire_f(etat + 0x1ac), .rail_lacet = lire_f(etat + 0x1b0), .sans = finit, .jx = borne(stick[0] * 60, -60, 60),
              .jy = borne(stick[1] * 60, -60, 60)};
-    // Vers un mur ou une mine, il ne suit pas : il passe à côté si c'est libre, sinon le joueur le mène seul. La tourelle du
-    // Landmaster, elle, peut toujours viser.
+    // Vers un mur ou une mine, ni aide ni suivi : le joueur le mène seul (le suivi passe à côté, si c'est libre). La tourelle
+    // du Landmaster, elle, peut toujours viser.
     const int detour = vise || finit ? s.voie.detour : 0, barre = !detour && (s.voie.barre || s.v.cachee >= 6);
-    const int voulu = SUIVRE && !refus && (finit || (vise && !s.seul && (!s.v.perdu || detour) && (!barre || genre == LANDMASTER)));
+    const int voulu = SUIVRE != SANS && !refus && (finit || (vise && !s.seul && (!s.v.perdu || detour) && (!barre || genre == LANDMASTER)));
     V3 ou = vise ? interception(w.pos, s.v.p, s.v.v, LASER_VITESSE, LASER_BOITE) : w.pos;
     if (detour) ou = plus(w.pos, fois(s.voie.sens, 5000));   // loin : de près, le suivi s'efface, un détour non
     else if (vise) ou = plus(ou, s.voie.ecart);   // un peu à côté : chercher_voie l'a vérifié
     if (barre) suivi.ax = suivi.ay = 0;           // rien ne convient : ne pas finir le geste, le joueur mène seul
     const float force = (float)reglage(R_SUIVI) / 100.0f;   // un détour, lui, se fait en entier
     float xy[2] = {0};
-    const int suit = !refus && suivre(&suivi, &e, voulu, ou, detour && force > 0 ? fmaxf(force, 0.6f) : force, &xy[0], &xy[1]);
-    if (refus) suivi = (Suivi){0};
-    if (suit && !(barre && genre == LANDMASTER)) {
-        const Valeur ajuste = valeur(5, xy, sizeof xy);
+    int suit = refus ? 0 : SUIVRE == AIDE ? aider(&aide, &e, voulu, ou, force, &xy[0], &xy[1])
+                     : suivre(&suivi, &e, voulu, ou, detour && force > 0 ? fmaxf(force, 0.6f) : force, &xy[0], &xy[1]);
+    if (refus) suivi = (Suivi){0}, aide = (Aide){0}, caisse = 0;
+    else if (g_joueur && !suit) xy[0] = e.jx, xy[1] = e.jy, suit = 1;
+    caisse += borne((float)!barre - caisse, -0.125f, 0.125f);
+    if (suit) {   // vers un mur, la caisse du Landmaster redevient au joueur, sans à-coup
+        const float part = genre == LANDMASTER ? caisse : 1, corps[2] = {e.jx + part * (xy[0] - e.jx), e.jy + part * (xy[1] - e.jy)};
+        const Valeur ajuste = valeur(5, corps, sizeof corps);
         ecrire(c, vm, &commandes, P_STICK_AJUSTE, &ajuste);
     }
     if (genre == LANDMASTER) {
@@ -399,7 +420,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         g_tourelle.ns = suit ? ns : 0, g_tourelle.x = xy[0] / 60, g_tourelle.y = xy[1] / 60, g_tourelle.entree = commandes;
         rendre();
     }
-    atomic_store(&g_a_rendre, g_mise.rec || suivi.poids > 0);
+    atomic_store(&g_a_rendre, g_mise.rec || suivi.poids > 0 || aide.dx != 0 || aide.dy != 0);
     if (g_trace) {
         static uint64_t dernier;
         static int etapes, ecarts;
@@ -409,7 +430,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         const float reste = lire_f(etat + 0xac);
         if (reste < bouclier - 5 && bouclier - reste < 1000) dire_choc(c, vm, objet_lie(c, vm, moi, 0x100, NULL), w.pos, bouclier, reste);
         bouclier = reste;
-        if (refus != refus_avant) api->log("check following: %s", refus ? refus : "allowed");
+        if (refus != refus_avant) api->log("check steering: %s", refus ? refus : "allowed");
         refus_avant = refus;
         if (ns - dernier > 500000000u) {
             // ce que le vaisseau va lire, l'axe du réticule, l'écart de la cible, la cible du jeu (target_lock) et la vitesse du moteur
@@ -421,7 +442,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
             api->log("ship %d at (%.0f, %.0f, %.0f), %s, turned (%.1f, %.1f) from the path (%.1f, %.1f), stick (%.0f, %.0f) -> (%.0f, %.0f) %s, charge %.2f, "
                      "%d steps, %d stick copies, view %d, speed %.2f engine %.2f, reads (%.0f, %.0f), axis (%.1f, %.1f), target %.0f away %.1f off (%.1f, %.1f), game lock %llx, shield %.0f of %.0f, in its lane (%.0f, %.0f, %.0f)",
                      genre, w.pos.x, w.pos.y, w.pos.z, w.libre ? "open area" : "rails", e.tangage, e.lacet, e.rail_tangage, e.rail_lacet, e.jx, e.jy,
-                     xy[0], xy[1], detour && suit ? "going around" : suit ? "following" : voulu ? "wanted" : vise && barre ? "blocked" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
+                     xy[0], xy[1], detour && suit ? "going around" : suit && (xy[0] != e.jx || xy[1] != e.jy) ? SUIVRE == AIDE ? "helping" : "following" : voulu ? "wanted" : vise && barre ? "blocked" : "own", lire_f(etat + 0xc4), etapes, ecarts, lire_i(etat + 0x7c),
                      atomic_load(&g_facteur) / 1000.0, app ? lire_f(app + 0x148c) : 0, lu[0], lu[1], norme(s.axe) > 0.5f ? tangage_de(s.axe) : 0,
                      norme(s.axe) > 0.5f ? lacet_de(s.axe) : 0, vise ? s.v.dist : 0, vise ? s.v.angle : -1, vise ? tangage_de(la) : 0, vise ? lacet_de(la) : 0,
                      (unsigned long long)(lire_o(etat + 0xf8) == 0x12 ? lire64(etat + 0xe8) : 0), lire_f(etat + 0xac), lire_f(etat + 0xa8),
