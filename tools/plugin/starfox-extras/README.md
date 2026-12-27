@@ -19,6 +19,8 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
+| Kill cam | When you shoot an enemy down in slow motion, another camera shows it, slower still, with black bars, a deep hit and the enemy in focus. Sometimes (about one kill in three, never two close together), often, or on every kill. Star Wolf's ships always get one, bosses never: they have their own scenes. Your ship waits where it is and nothing can hurt it, until a second after you are back; the slow motion meter waits too. Any button other than fire skips it | off |
+| Camera, length, blurred background | Behind your laser all the way to the enemy (with a target lock, from some distance), or waiting at the enemy, or some of each. Two to five seconds | some of each, normal, on |
 | Breakable parts | On the enemy you lock on to, in slow motion or always: red marks what kills it, yellow what cripples it. Flick the right stick left or right to pick a part, then shoot. The ships of the Star Wolf team have two wings that break, and engines that take more damage. Bosses show the parts that can be hurt right now | off |
 | Hits to break a wing, turning lost, engine damage | For the Star Wolf team only. A charged shot or a bomb counts as three hits. A broken wing smokes; the ship turns slower and no longer rolls or loops. While the engines are picked, a shot does more damage than elsewhere, but never the last point: that one is the game's | 3; 40 %; 150 % |
 | Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
@@ -51,9 +53,9 @@ gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -fPIC -I 
 Put `mod.json` in `mods/starfox-extras/` and the library in `mods/starfox-extras/plugin/`, then turn the mod on in the
 MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). No rebuild of the game is needed.
 
-`essais/` has five test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
+`essais/` has six test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
 vehicle), `essai_jeu.c`, which runs the whole mod against a stand-in for the engine, `essai_cockpit.c`, which does the same for
-the cockpit view, `essai_casse.c` for the parts that break, and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
+the cockpit view, `essai_casse.c` for the parts that break, `essai_film.c` for the kill cam (it can save the shots as pictures, drawn with boxes), and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
 of each say how to build it.
 
 ## How it works
@@ -111,6 +113,22 @@ The parts that break (`casse.h`):
 - on bosses, nothing is written: the marks only show the parts `cibles.h` knows. Red is for the part that carries the boss's own
   life in this phase of the fight.
 
+The kill cam (`film.h` ties it to the game, `prises.h` places the camera):
+
+- a shot at the locked enemy that takes the rest of its life, counting the shots still on their way, starts it as it leaves: the
+  camera can then follow it. Any other kill by the player in slow motion (a charged shot, a bomb, an enemy that wasn't locked)
+  starts it as the enemy goes down.
+- the game's camera is not touched. While it draws, the mod gives the engine a second view with a higher priority, and stops when
+  it is done. On the way back that view glides to the game's own, or cuts when it would have to turn around.
+- before each shot, rays check that nothing stands between the camera and the enemy. If no place is good, there is no kill cam;
+  if something comes in the way later, it ends.
+- the player's ship waits: its own update (flight, shots, shield, camera) doesn't run, and the game's own invincibility is on, until
+  60 steps after. In the cockpit view the game shows the ship from outside meanwhile. All of it is given back at the end, and as soon as
+  a pause, a cutscene, another ship or a loading screen interrupts.
+- buttons already held stay held. Others pressed meanwhile are not passed to the game, except fire and pause.
+- the rest of the level goes on, much slower: nothing in the game knows that a film is on.
+- the laser it follows keeps turning toward the enemy, so that it doesn't miss.
+
 The cockpit view (`cockpit.h` reads the game and changes its models, `tableau.h` draws):
 
 - the game's cockpit is a model of its own, placed around the camera. Its three screens play a loop of pictures that has nothing
@@ -147,7 +165,10 @@ The first instructions of each function are compared before anything is replaced
 option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills, targets, shots and the reticle's position to the log. `RECOMP_EXTRAS_COCKPIT` leaves parts of the cockpit view out, for tests: 1 the game's gauges,
 2 the dark screens, 4 the camera's exact place; add them up for several. `RECOMP_EXTRAS_SET="20:cockpit_height=2,35:cockpit_height=1"`
 changes options that many seconds after the start, without saving them, to compare them in one test flight. In that list, `level`
-is the level of detail of the ship's model behind the detailed interior: 4 when it is left out, the only one that holds it.
+is the level of detail of the ship's model behind the detailed interior: 4 when it is left out, the only one that holds it. `RECOMP_EXTRAS_FILM`
+(or `film_without`) leaves parts of the kill cam out: 1 the wait, 2 the invincibility, 4 hiding the gauges, 8 the blur, 16 the rush
+at the start, 32 the way out of the cockpit, 64 guiding the laser, 128 hiding the reticle; `film_lens`, `film_soft`, `film_rush` and
+`film_away` are the strength of its effects and how far the camera stands, in hundredths.
 
 The hidden menu's "Hangar" button stays hidden: it loads a level that isn't in the game, and never ends.
 

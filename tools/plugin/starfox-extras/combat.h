@@ -154,7 +154,6 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
     static uint64_t large;   // la dernière fois qu'il a passé 700 de côté, dans son couloir
     static uint64_t haute;   // 620 de haut
     static int finir;        // plus de cible, mais le suivi a pu mettre le vaisseau en face de quelque chose : encore tant d'étapes, il l'en écarte
-    g_etape++;
     if (nouveau) memset(&g_vues, 0, sizeof g_vues), vitesse = tourne = monte = 0, large = haute = 0, finir = 0, v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
     if (!pilote || !bons) {   // pause, cinématique : la cible attend, rien n'est montré
         atomic_store(&g_verrouille, 0);
@@ -454,6 +453,11 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         }
     }
 }
+static int film_fige(SarCpu *c, uint64_t vm, uint64_t moi);   // film.h : un film le tient-il ?
+static void film_tir(const Vise *s, V3 de);
+static int film_tient(uint64_t ns);
+static float film_apres(uint64_t ns);
+static float film_vitesse(uint64_t ns, float dt, float ecrit, float f, float choisie);
 static int cockpit_suivi(void);   // cockpit.h : ce que montre la vue intérieure, et où
 static int cockpit_dedans(SarCpu *c, uint64_t vm, uint64_t moi);
 static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans);
@@ -463,6 +467,11 @@ static void sur_vol(SarCpu *c) {
     uint64_t vm, garde[31];
     const uint64_t moi = instance(c->x[0], &vm);
     memcpy(garde, c->x, sizeof garde);
+    if (moi && genre == ARWING && film_fige(c, vm, moi)) {   // film : cette étape n'a pas lieu pour lui, et rien n'en bouge
+        memcpy(c->x, garde, sizeof garde);
+        if (c->x[8]) memset(sar_guest_ptr(c->x[8]), 0, sizeof(Valeur));   // un gestionnaire rend une valeur vide
+        return;
+    }
     const int cockpit = moi && genre == ARWING && cockpit_suivi();
     if (moi && (reglage(R_VERROU) || cockpit || atomic_load(&g_a_rendre))) avant_vol(c, vm, moi, genre);
     const int dedans = cockpit && cockpit_dedans(c, vm, moi);
@@ -582,6 +591,11 @@ static void sur_tir(SarCpu *c) {
         LIRE(s, g_vise);
         LIRE(w, g_vaisseau);
         refus = incliner(c, vm, moi, genre, args, &s, &w, &angle);
+        if (!refus && genre == T_LASER && w.genre == ARWING) {   // film : sera-ce le dernier ?
+            V3 de;
+            memcpy(&de, args[1].o, sizeof de);
+            film_tir(&s, de);
+        }
         if (g_trace) {
             V3 p;
             memcpy(&p, args[1].o, sizeof p);
@@ -633,31 +647,36 @@ static void sur_presentation(SarCpu *c, uint64_t image, void *user) {
         api->log("check slow motion: engine %llx, its variables %s, speed there %.2f", (unsigned long long)app, app && bonne(lire64(app + 0xa20)) ? "found" : "not found",
                  app ? lire_f(app + 0x148c) : 0);
     app_dit = app;
-    if (!app || (!mode && ecrit == 1 && r.f == 1)) {
+    if (!app || (!mode && ecrit == 1 && r.f == 1 && !film_tient(ns))) {
         r = (Ralenti){.f = r.f, .reserve = 1};
         return;
     }
     // Une pause ou une cinématique se voit à g_pilote ; le délai ne sert qu'aux chargements, où plus aucun script ne passe. Il
     // laisse passer un à-coup du jeu, dont une étape dure déjà jusqu'à 83 ms.
+    // Pendant un film, le ralenti attend tel quel, sans rien dépenser ; juste après, il est encore permis le temps que le joueur soit revu.
     const uint64_t t = ns / 1000000u;
-    const int vole = mode && atomic_load(&g_pilote) && !a_plusieurs(t), permis = vole && age(t, &g_pilote_ms) < 600;
+    const int film = film_tient(ns);
+    const float apres = film ? -1 : film_apres(ns);
+    const int vole = mode && atomic_load(&g_pilote) && !a_plusieurs(t), permis = film || (vole && age(t, &g_pilote_ms) < 600) || (mode && apres >= 0 && apres < 0.35f);
     int demande = D_RIEN;
-    if (appui) demande = mode == 1 && r.actif ? D_SORTIR : D_ENTRER;
+    if (film) demande = D_RIEN;
+    else if (appui) demande = mode == 1 && r.actif ? D_SORTIR : D_ENTRER;
     else if (mode == 2 && !tenu) demande = D_SORTIR;
     else if (mode == 2 && permis && !permis_avant) demande = D_ENTRER;   // bouton gardé pendant une pause
     if (g_trace && vole && !permis && permis_avant) api->log("check slow motion: no step of the game for %d ms", (int)age(t, &g_pilote_ms));
     permis_avant = permis;
     const ReglageRalenti k = {borne((float)reglage(R_VITESSE), 20, 80) / 100.0f, kDurees[reglage(R_DUREE)], kRecharges[reglage(R_RECHARGE)]};
-    const int fait = ralenti_avancer(&r, &k, dt, permis, demande, gain);
+    const int fait = ralenti_avancer(&r, &k, film || (r.actif && apres >= 0 && apres < 0.8f) ? 0 : dt, permis, demande, gain);
     if (permis && demande == D_ENTRER && !r.actif) refuse = 1, change = ns;   // réserve vide
     if (fait) refuse = 0, change = ns;
     if (fait > 0) sonner(SON_RALENTIR);
     if (fait < 0 && permis) sonner(SON_REPRENDRE);
-    if (r.f != ecrit && regler_vitesse(c, app, r.f)) ecrit = r.f;
+    const float f = permis ? film_vitesse(ns, dt, ecrit, r.f, k.vitesse) : r.f;
+    if (f != ecrit && regler_vitesse(c, app, f)) ecrit = f;
     atomic_store(&g_facteur, (int)(ecrit * 1000 + 0.5f));
     const Montre m = {.f = r.f, .reserve = r.reserve, .actif = r.actif, .sans_fin = k.duree <= 0, .refuse = refuse, .change = change};
     PUBLIER(g_montre, m);
-    if (hud && (r.actif || r.f < 1 || r.reserve < 0.999f || ns - change < 1500000000u)) hud->show(200);
+    if (hud && (film || r.actif || r.f < 1 || r.reserve < 0.999f || ns - change < 1500000000u)) hud->show(200);
     if (g_trace && (fait || (permis && demande == D_ENTRER)))
         api->log("slow motion %s: %.2f, reserve %.2f", fait > 0 ? "starts" : fait < 0 ? "ends" : "refused or on", r.f, r.reserve);
 }

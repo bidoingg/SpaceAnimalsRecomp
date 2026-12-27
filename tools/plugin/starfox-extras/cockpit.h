@@ -548,6 +548,7 @@ static void dessiner_de_pres(SarCpu *c, uint64_t vm, uint64_t moi) {
     api->call_original(c);
     memcpy(sar_guest_ptr(moi + 0x4c), plans, sizeof plans), *siens = avant;
 }
+static void film_filmer(SarCpu *c, uint64_t vm, uint64_t moi);   // film.h
 // La caméra du jeu se dessine (local_projection_camera, draw) : sa place exacte, secousses comprises, remplace celle du script.
 static void sur_camera(SarCpu *c) {
     uint64_t vm, camera, garde[31];
@@ -601,6 +602,10 @@ static void sur_camera(SarCpu *c) {
     }
     if (moi && atomic_load(&g_fiche_corps) && atomic_load(&g_lentille) == jeton(lire64(moi + 8))) dessiner_de_pres(c, vm, moi);
     else api->call_original(c);
+    if (!moi || !film_tient(maintenant_ns())) return;
+    memcpy(garde, c->x, sizeof garde);
+    film_filmer(c, vm, moi);
+    memcpy(c->x, garde, sizeof garde);
 }
 // La place à montrer maintenant. Les valeurs d'une étape décrivent l'état qui la suit, et l'image a une étape de retard, plus le
 // temps de la fabriquer : elle glisse de l'avant-dernière à la dernière (voir suite_lire, qui décrit l'état d'avant), ou entre
