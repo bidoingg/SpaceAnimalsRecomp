@@ -126,7 +126,8 @@ settings pages that show a whole Switch controller stay as they are.
 The first instructions of each function are compared before anything is replaced: another build of the game loses the
 option, never the game. `RECOMP_EXTRAS_LOG=1` writes hits, kills, targets, shots and the reticle's position to the log. `RECOMP_EXTRAS_COCKPIT` leaves parts of the cockpit view out, for tests: 1 the game's gauges,
 2 the dark screens, 4 the camera's exact place; add them up for several. `RECOMP_EXTRAS_SET="20:cockpit_height=2,35:cockpit_height=1"`
-changes options that many seconds after the start, without saving them, to compare them in one test flight.
+changes options that many seconds after the start, without saving them, to compare them in one test flight. In that list, `level`
+is the level of detail of the ship's model behind the detailed interior: 4 when it is left out, the only one that holds it.
 
 The hidden menu's "Hangar" button stays hidden: it loads a level that isn't in the game, and never ends.
 
