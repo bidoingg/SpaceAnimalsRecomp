@@ -1411,6 +1411,13 @@ static void essai_ralenti(void) {
     regler(R_RALENTI, 2), regler(R_DUREE, 0), passer(100, kRien);
     passer(1000, clic);
     VOIR(*f < 0.5f, "tenu : %f", *f);
+    for (int i = 0; i < 20; i++) {   // appuyé pendant une pause, encore tenu quand le vol reprend
+        g_pause = 1, passer(400 + i, kRien), passer(50, clic);
+        g_pause = 0, passer(200, clic);
+        VOIR(*f < 0.9f, "appuyé hors du vol (%d) : %f", i, *f);
+        passer(3000, kRien);
+    }
+    passer(200, clic);
     passer(400, kRien);
     VOIR(*f == 1, "lâché : %f", *f);
     passer(2500, clic);
