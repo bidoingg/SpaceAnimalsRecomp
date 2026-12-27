@@ -15,6 +15,7 @@
 
 #define CIBLES_MAX 160
 #define TOUT_LE_BOSS 99    // le numéro de partie d'un boss pris en entier : visé en un point, celui que rend .boite
+#define ZONE 200           // casse : l'aile gauche d'un vaisseau de Star Wolf, puis la droite ; pas des boîtes du jeu
 #define REQUETE_MAX 4096   // enemy_base : tous les ennemis placés, ceux qui dorment aussi, les bonus, les déclencheurs
 
 // -------------------------------------------------------------------------------------------------------- lire le jeu
@@ -483,6 +484,8 @@ static void noter_obstacle(uint64_t f, int32_t gen, uint64_t o, uint64_t type, c
     g_obstacles[g_nobstacles++] = (Obstacle){f, gen, ici};
 }
 
+static int zone(Cle k) { return k.partie >= ZONE; }   // casse
+static void casse_zones(SarCpu *c, uint64_t vm, Releve *r, uint64_t entite, const Candidat *k, float hauteur, int p_no);   // casse.h
 // Tous les ennemis que l'on peut viser depuis `axe`, et leurs parties. garde : la cible du moment, relevée où qu'elle soit.
 static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde, int par_parties, Candidat *sortie) {
     Releve r = {sortie, 0, garde};
@@ -594,6 +597,7 @@ static int recenser(SarCpu *c, uint64_t vm, const Axe *axe, const Verrou *garde,
         if (s >= 0) k.rayon = kPoints[s].rayon;
         else k.p.z += hauteur;   // comme get_target_position
         noter(&r, k);
+        if (prise && nom == 0xc88328b9) casse_zones(c, vm, &r, ent, &k, hauteur, p_no);   // casse
     }
     if (g_trace) {
         static int dit = -1;

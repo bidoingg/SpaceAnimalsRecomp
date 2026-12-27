@@ -106,13 +106,13 @@ static void son_abattu(float *s, int style) {
 }
 
 // La visée et le ralenti : ronds et plus discrets que les coups, qui les couvrent sans qu'on les perde.
-enum { SON_VERROU, SON_SUIVANTE, SON_RALENTIR, SON_REPRENDRE, SONS_VISEE };
-static const int kSonsVisee[SONS_VISEE] = {SONS_HZ * 130 / 1000, SONS_HZ * 60 / 1000, SONS_HZ * 520 / 1000, SONS_HZ * 300 / 1000};
+enum { SON_VERROU, SON_SUIVANTE, SON_RALENTIR, SON_REPRENDRE, SON_CASSE, SONS_VISEE };
+static const int kSonsVisee[SONS_VISEE] = {SONS_HZ * 130 / 1000, SONS_HZ * 60 / 1000, SONS_HZ * 520 / 1000, SONS_HZ * 300 / 1000, SONS_HZ * 430 / 1000};
 static void son_visee(float *s, int quel) {
     const int n = kSonsVisee[quel];
     float p1 = 0, p2 = 0;
     uint32_t g = 0x77A1D3u;
-    Filtre souffle = passe_bas(quel == SON_RALENTIR ? 520 : 760, 0.8f), sortie = passe_bas(2600, 0.7f);
+    Filtre souffle = passe_bas(quel == SON_RALENTIR ? 520 : quel == SON_CASSE ? 900 : 760, 0.8f), sortie = passe_bas(2600, 0.7f);
     for (int i = 0; i < n; i++) {
         const float t = (float)i / SONS_HZ, k = (float)i / (float)n;
         float x = 0;
@@ -123,6 +123,12 @@ static void son_visee(float *s, int quel) {
         } else if (quel == SON_SUIVANTE) {   // une seule, brève
             p1 += 587.3f / SONS_HZ;
             x = doux(p1) * enveloppe(t, 0.003f, 60);
+        } else if (quel == SON_CASSE) {   // une aile qui cède : un coup sourd qui tombe, puis deux craquements de métal, graves
+            const float t2 = t - 0.055f, t3 = t - 0.135f;
+            p1 += (58.0f + 150.0f * expf(-t * 22.0f)) / SONS_HZ, p2 += 143.0f / SONS_HZ;
+            const float craque = enveloppe(t, 0.001f, 34) + 0.8f * enveloppe(t2, 0.001f, 42) + 0.6f * enveloppe(t3, 0.001f, 26);
+            x = sature(sinf(6.2831853f * p1) * enveloppe(t, 0.002f, 11), 2.4f) * 0.75f + filtrer(&souffle, hasard(&g)) * craque * 1.5f +
+                sinf(6.2831853f * p2 + 2.2f * expf(-t * 12.0f) * sinf(6.2831853f * p2 * 1.41f)) * enveloppe(t2, 0.002f, 16) * 0.35f;
         } else {   // une note qui glisse, vers le bas pour ralentir, vers le haut pour reprendre, dans un souffle
             const int bas = quel == SON_RALENTIR;
             const float f = bas ? 70.0f + 260.0f * expf(-t * 7.0f) : 95.0f + 230.0f * k * k;
@@ -132,7 +138,7 @@ static void son_visee(float *s, int quel) {
         }
         s[i] = filtrer(&sortie, sature(x, 1.2f));
     }
-    static const float crete[SONS_VISEE] = {0.34f, 0.26f, 0.60f, 0.42f};
+    static const float crete[SONS_VISEE] = {0.34f, 0.26f, 0.60f, 0.42f, 0.74f};
     son_fin(s, n, crete[quel]);
 }
 #endif
