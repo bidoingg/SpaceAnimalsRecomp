@@ -14,8 +14,8 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Rapid fire | Holding a button keeps firing for you: 5 or 7.5 times a second, or as fast as the game allows (8.5) | on ZR, as fast as the game allows |
 | Moves on the right stick | Up: boost. Down: brake. Left: U-turn (in open areas). Right: somersault | on |
 | Left stick curve | As in the game, precise, linear or lively | as in the game |
-| Target lock | Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Orange mark: your lasers reach it; yellow: not yet (too far, or too far aside). Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button locks and follows). While locked, a flick of the right stick left or right picks the next target | off |
-| Follow strength, shot bending, lock range | How firmly the ship turns with the target (push the left stick well past halfway to steer away), how close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 60 %, 10 degrees, 100 % |
+| Target lock | Locks on to the enemy nearest the reticle, and your shots go to it; you fly the ship. Orange mark: your lasers reach it; yellow: not yet (too far, or too far aside). Hold ZL (LT or L2; another button if you like), or press on and press off, or automatic (shots lean toward what you aim at; holding the button keeps the lock on one enemy). While locked, a flick of the right stick left or right picks the next target | off |
+| Shot bending, lock range | How close to the target you must aim for your lasers to turn toward it (0: they go straight ahead), and from how far a target can be locked | 10 degrees, 100 % |
 | Enemy parts | On bosses, and on the few enemies that have them, the lock takes one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss, by whichever part is open | on |
 | Slow motion | Click the right stick (or another button, held or pressed) to slow the game down, with its speed, its length and how fast its meter refills. Hits and kills refill it too. Below a quarter the meter is red, and slow motion can't start | off; 45 %, 4 seconds |
 | Button icons | The buttons named in the game's texts look like those of the controller you hold: PlayStation, Xbox or Nintendo Switch, with your remapping. Or always one of the three, or the game's own icons whatever your mapping | match my controller |
@@ -63,19 +63,22 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
 
 - at each step of the reticle, the mod asks the engine for every `enemy_base` in the level, and keeps those that can be hurt:
   a table by class says which bosses and enemies have parts, where, and when each is open.
-- the ship follows because the mod changes `move_input_adjusted` just before the vehicle's own update reads it: the game
-  still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
-  at the ship, the ship is led past it, not into it.
 - an enemy behind a wall or a hill is not picked. That is the game's own test, the ray it casts before a charged shot locks on.
   When a pillar passes in front of the locked enemy the lock holds for 40 steps. A boss is never hidden, since it could be
   hidden by itself. If rays say that everything is hidden, the mod does without them.
+- following, where the ship turns with the target by itself, is built but not switched on: `SUIVRE` in `combat.h` is 0, so the
+  mod never touches the left stick. In long test flights it avoided nearly everything, but once in the last three it led the
+  ship into the body of a long enemy. With `-DSUIVRE=1` on the compiler's command line it is there again, with its *Follow
+  strength* option. The next three points are about it.
+- the ship follows because the mod changes `move_input_adjusted` just before the vehicle's own update reads it: the game
+  still flies the ship, with its own speeds and limits, and the player's stick is added on top. When a target comes straight
+  at the ship, the ship is led past it, not into it.
 - following must not steer into things. At each step the mod looks a bit more than a second of flight ahead, along the way the
   ship would take: rays along the middle and all around the hull, two of them in a spiral so that the edge of a thin plate
-  can't slip between the others, for walls, arches, rocks and the ground, and the boxes of all
-  loose objects nearby with their speed for mines, asteroids, debris and other enemies. The submarine turns slowly and looks
-  twice as far ahead in time. If something is there, the ship is led
-  past it on the side that is free and inside its lane, and if no side is, the mod lets go. Where rays can't be cast, the lock works but the ship
-  is not steered. The player's stick always wins.
+  can't slip between the others, for walls, arches, rocks and the ground, and the boxes of all loose objects nearby with their
+  speed for mines, asteroids, debris and other enemies. The submarine turns slowly and looks twice as far ahead in time. If
+  something is there, the ship is led past it on the side that is free and inside its lane, and if no side is, the mod lets
+  go. Where rays can't be cast, the lock works but the ship is not steered. The player's stick always wins.
 - when the target is gone while the ship is on its way around something, the mod finishes that: for 3 s (1.5 s once the button
   is let go) it keeps the ship clear of what is straight ahead, the enemy just released included, and does nothing if the way
   is free.

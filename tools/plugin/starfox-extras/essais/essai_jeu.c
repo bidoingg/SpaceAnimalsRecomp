@@ -4,6 +4,8 @@
 //   gcc -std=c11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -I ../../../../recomp/runtime -o essai_jeu essai_jeu.c -lm
 //   ./essai_jeu [dossier où écrire des images de l'écran, en .ppm]
 #define _GNU_SOURCE
+static int g_suivre = 1;   // les essais du suivi, même quand le greffon est construit sans
+#define SUIVRE g_suivre
 #include "../starfox_extras.c"
 
 #include <stdarg.h>
@@ -1096,6 +1098,30 @@ static void essai_table(void) {
         g_physique = 0;
     }
 }
+// Construit sans le suivi : verrou, tirs et ralenti, mais jamais la main sur le stick
+static void essai_sans_suivre(void) {
+    g_suivre = 0;
+    const int genres[] = {F_VOL_ARWING, F_VOL_SOUSMARIN, F_VOL_LANDMASTER};
+    for (int i = 0; i < 18; i++) {
+        scene(1200);
+        regler(R_VERROU, 1 + i % 3), regler(R_RALENTI, 1), g_genre = genres[i / 3 % 3];
+        uint8_t *a = motif(v3(6000, 400, 60), 1, 1);
+        if (i >= 9) un_rocher(v3(2500, 0, 0), 60, v3(0, 0, 0));
+        int pris = 0;
+        for (int t = 0; t < 60; t++) {
+            const int lx = t < 20 ? 0 : 300 * (t - 40);
+            if (t == 45) deplacer(a, v3(-9000, 0, 0));   // perdue
+            passer(40, (Mains){.boutons = i % 3 == 1 && t != 2 ? 0 : t < 52 ? B(SAR_PAD_ZL) : 0, .lx = lx});
+            pris += rec_vise() == fiche(a);
+            for (int k = 0; k < 2; k++) {
+                const float x = EC(g_entree_o + 0x118 + 4 * k, float) * 60;
+                VOIR(fabsf(EC(g_entree_o + 0x120 + 4 * k, float) - x) < 0.01f, "sans suivi (%d), le stick est au joueur : %f au lieu de %f", i, EC(g_entree_o + 0x120 + 4 * k, float), x);
+            }
+        }
+        VOIR(pris > 20, "sans suivi (%d), le verrou tient : %d", i, pris);
+    }
+    g_suivre = 1, g_genre = F_VOL_ARWING;
+}
 static void essai_automatique(void) {
     remettre();
     regler(R_VERROU, 3);
@@ -1588,7 +1614,7 @@ int main(int n, char **v) {
     essai_champ();
     essai_obstacles();
     essai_table();
-    essai_automatique();
+    essai_sans_suivre(), essai_automatique();
     essai_tirs();
     essai_boss();
     essai_ralenti();

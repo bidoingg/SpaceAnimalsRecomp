@@ -60,6 +60,11 @@ static _Atomic uint64_t g_verrouille_ms;                // la dernière fois qu'
 static atomic_int g_rapport = 1778;                     // largeur / hauteur de l'image, en millièmes
 static int g_son_visee[SONS_VISEE];
 
+// 0 : le greffon ne touche jamais au stick, le joueur mène seul. 1 : le vaisseau tourne avec sa cible, en évitant ce qui est
+// devant. Dans les vols d'essai, il lui est encore arrivé de toucher un long ennemi en le suivant : pas avant d'en être sûr.
+#ifndef SUIVRE
+#define SUIVRE 0
+#endif
 #define FINIR 180         // la cible perdue, combien d'étapes du jeu il garde le vaisseau de ce qui est devant : 3 s, plus au ralenti
 #define FINIR_LACHE 90    // et si le joueur a lâché le bouton
 #define FRAIS 300000000ull   // ns : au-delà, ce qui a été publié est vieux (au plus lent, une étape dure 83 ms)
@@ -183,11 +188,11 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         if (!v.actif || seul || !n || fait != V_RIEN) ecart = (Ecart){0};
         const int tenue = v.actif && !seul;
         if (tenue) finir = 0;
-        else if (etait.actif && !seul_avant && permis) finir = voulu && !seul ? FINIR : FINIR_LACHE;
+        else if (SUIVRE && etait.actif && !seul_avant && permis) finir = voulu && !seul ? FINIR : FINIR_LACHE;
         if (!tenue && finir && a.vire > 0 && armes) {   // tout droit devant lui, comme si rien ne le menait : si c'est libre, il ne fait rien
             const Verrou devant = {.p = plus(a.o, fois(a.rails ? a.rail : a.d, 8000))};
             chercher_voie(c, vm, armes, &a, &devant, vitesse, 1, NULL, &s.voie);
-        } else if (!tenue || (!n && !v.perdu)) s.voie = (Voie){0};
+        } else if (!SUIVRE || !tenue || (!n && !v.perdu)) s.voie = (Voie){0};
         else chercher_voie(c, vm, armes, &a, &v, vitesse, w.genre != LANDMASTER, w.genre != LANDMASTER && reglage(R_FLECHIR) >= 8 ? &ecart : NULL, &s.voie);
         if (v.actif) {
             const Endroit e = montrer(c, vm, &v, &a);
@@ -342,7 +347,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     // Vers un mur ou une mine, il ne suit pas : il passe à côté si c'est libre, sinon le joueur le mène seul. La tourelle du
     // Landmaster, elle, peut toujours viser.
     const int detour = vise || finit ? s.voie.detour : 0, barre = !detour && (s.voie.barre || s.v.cachee >= 6);
-    const int voulu = !refus && (finit || (vise && !s.seul && (!s.v.perdu || detour) && (!barre || genre == LANDMASTER)));
+    const int voulu = SUIVRE && !refus && (finit || (vise && !s.seul && (!s.v.perdu || detour) && (!barre || genre == LANDMASTER)));
     V3 ou = vise ? interception(w.pos, s.v.p, s.v.v, LASER_VITESSE, LASER_BOITE) : w.pos;
     if (detour) ou = plus(w.pos, fois(s.voie.sens, 5000));   // loin : de près, le suivi s'efface, un détour non
     else if (vise) ou = plus(ou, s.voie.ecart);   // un peu à côté : chercher_voie l'a vérifié

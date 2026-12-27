@@ -1020,14 +1020,18 @@ static void options_combat(const SarUiBuilder *b) {
     static const char *const boutons[] = {"ZL (LT or L2)", "L (LB or L1)", "Left stick click", "Right stick click", "D-pad left"};
     const int jeu = ui->host == SAR_UI_HOST_GAME;   // l'écran de démarrage ne sait pas encore ce que le jeu permet
     if (jeu && !g_vise_sure) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
-    choix(b, R_VERROU, "Target lock", "Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Orange mark: your lasers reach it. "
-          "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
-          "and holding the button locks and follows.", modes);
+    choix(b, R_VERROU, "Target lock", SUIVRE
+          ? "Locks on to the enemy nearest the reticle: the ship turns with it and your shots go to it. Orange mark: your lasers reach it. "
+            "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
+            "and holding the button locks and follows."
+          : "Locks on to the enemy nearest the reticle, and your shots go to it. You fly the ship. Orange mark: your lasers reach it. "
+            "Yellow: not yet. While locked, flick the right stick left or right for the next target. Automatic: shots lean toward what you aim at, "
+            "and holding the button keeps the lock on one enemy.", modes);
     const int sans = !reglage(R_VERROU);
     b->disabled(b, sans);
     choix(b, R_BOUTON_VERROU, "Lock button", "It no longer does what it did before: with ZL (L2), tilt and roll left with L (L1).", boutons);
     if (visee >= 0 && visee == tir) b->text(b, SAR_UI_TONE_WARN, "Rapid fire already uses this button: pick another one here or there.");
-    curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Push the left stick well past halfway to steer away. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
+    if (SUIVRE) curseur(b, R_SUIVI, "Follow strength", "How firmly the ship turns with the target. Push the left stick well past halfway to steer away. 0: it never turns by itself. Not in the cockpit view.", 0, 100, 5, "%.0f %%");
     curseur(b, R_FLECHIR, "Shot bending", "Your lasers turn toward the target when you aim within this angle of it. 0: they go straight ahead.", 0, 20, 1, "%.0f degrees");
     curseur(b, R_PORTEE, "Lock range", "From how far away a target can be locked. Lasers reach about half of the normal range.", 50, 150, 10, "%.0f %%");
     bascule(b, R_PARTIES, "Enemy parts", "On bosses, locks on to one part at a time: an arm, a hatch, a core. Gray: nothing hurts that part right now. Yellow up close: only a bomb does. Off: the whole boss.");
