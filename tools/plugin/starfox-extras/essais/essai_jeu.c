@@ -371,7 +371,7 @@ static void original_vol(SarCpu *c) {
     const V3 d = ligne_du_vaisseau();
     V3 *p = &g_pose[g_ent_vaisseau].p;
     *p = plus(*p, fois(v3(d.x, 1.4f * d.y, 1.4f * d.z), g_vitesse * dt));
-    if (g_couloir) p->y = borne(p->y, -700, 700), p->z = borne(p->z, -680, 680);
+    if (g_couloir) p->y = borne(p->y, -700, 700), p->z = borne(p->z, -612, 612);
     memcpy(g_etat_o + 0x190, &(V3){p->x, 0, 0}, 12);
     placer_reticule();
 }
@@ -940,14 +940,15 @@ static void essai_obstacles(void) {
         VOIR((barree(1) == 0) == i, "une roche qui traverse (%d) : à %.0f", i, g_pose[g_nents - 1].p.y);
     }
     // la gâchette lâchée, ou la cible perdue, en plein détour : il le finit ; la voie libre, il ne fait plus rien
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 18; i++) {
         scene(1200);
         uint8_t *a = motif(v3(3500, 0, 0), 1, 1);
         Roche r = un_rocher(v3(5000, i & 1 ? 40 : -40, 0), 200, v3(0, 0, 0));
-        int touches = voler(2900 + 100 * (i / 2), &r, 1, a, v3(3500, 0, 0));   // le détour commence vers 2800
-        const int perdue = i >= 6;
+        int touches = voler(2900 + 100 * (i % 6 / 2), &r, 1, a, v3(3500, 0, 0));   // le détour commence vers 2800
+        const int perdue = i / 6 == 1;
         if (perdue) deplacer(a, v3(-9000, 0, 0));   // plus de cible, la gâchette reste tenue
         else g_tenus = 0;
+        if (i >= 12) passer(100, (Mains){0}), g_pause = 1, passer(5000, (Mains){0}), g_pause = 0;   // une pause ne compte pas
         touches += voler(1600, &r, 1, NULL, v3(0, 0, 0));
         VOIR(!touches, "lâchée ou perdue en plein détour (%d) : touchée", i);
         VOIR(!rec_vise(), "plus de cible (%d)", i);
@@ -980,6 +981,17 @@ static void essai_obstacles(void) {
     scene(0);
     motif(v3(4000, 0, 0), 1, 1), mur(v3(600, -3000, 40), v3(1200, 3000, 3000));
     VOIR(barree(300), "un plafond bas : vu");
+    // une plaque mince, à toutes les hauteurs qui toucheraient la coque, et entre les rayons
+    for (int i = -10; i <= 10; i++)
+        for (int k = 0; k < 2; k++) {
+            const float e = 5.7f * (float)i;
+            if (!i) continue;   // pile au milieu, elle cache la cible : pas de verrou
+            scene(0);
+            motif(v3(4000, 0, 0), 1, 1);
+            if (k) mur(v3(700, e - 2, -400), v3(1100, e + 2, 400));
+            else mur(v3(700, -400, e - 2), v3(1100, 400, e + 2));
+            VOIR(barree(300), "une plaque mince à %.0f (%d) : vue", e, k);
+        }
     // ce qui n'a pas de corps ne gêne pas ; la même boîte, sur une roche, si
     for (int i = 0; i < 6; i++) {
         scene(0);
@@ -1027,7 +1039,7 @@ static void essai_obstacles(void) {
     regler(R_VERROU, 0);
     for (int i = 0; i < 40; i++) {
         const V3 depart = g_pose[g_ent_vaisseau].p;
-        const Axe a = {.o = depart, .d = ligne_du_vaisseau(), .glisse = 1, .rails = 1, .rail = {1, 0, 0}, .milieu = {depart.x, 0, 0}, .vire = 69};
+        const Axe a = {.o = depart, .d = ligne_du_vaisseau(), .glisse = 1, .couloir = 1, .rails = 1, .rail = {1, 0, 0}, .milieu = {depart.x, 0, 0}, .vire = 69};
         const V3 u = vers((float)(rand() % 70 - 35), (float)(rand() % 50 - 25));
         const Chemin m = chemin(&a, u, 2904, 2.42f);
         for (int t = 1; t <= 145; t++) {   // le stick que le suivi donnerait
@@ -1038,7 +1050,7 @@ static void essai_obstacles(void) {
             VOIR(hypotf(p.y - q.y, p.z - q.z) < 100 && fabsf(p.x - q.x) < 90, "chemin prévu %d, étape %d : (%.0f %.0f %.0f) au lieu de (%.0f %.0f %.0f)", i, t, q.x, q.y, q.z, p.x, p.y, p.z);
         }
     }
-    const Axe virage = {.o = {0, 300, 0}, .d = {1, 0, 0}, .glisse = 1, .rails = 1, .rail = {1, 0, 0}, .vire = 69, .tourne = 30};
+    const Axe virage = {.o = {0, 300, 0}, .d = {1, 0, 0}, .glisse = 1, .couloir = 1, .rails = 1, .rail = {1, 0, 0}, .vire = 69, .tourne = 30};
     const Chemin m = chemin(&virage, v3(1, 0, 0), 2400, 2);   // 60 degrés sur un cercle de rayon 2292, 300 à gauche des rails
     VOIR(norme(moins(m.p[VIRAGE], v3(1200 / (30 / DEG) * sinf(60 / DEG) - 300 * sinf(60 / DEG), 1200 / (30 / DEG) * (1 - cosf(60 / DEG)) + 300 * cosf(60 / DEG), 0))) < 30, "un virage des rails : (%f %f)", m.p[VIRAGE].x, m.p[VIRAGE].y);
     remettre();

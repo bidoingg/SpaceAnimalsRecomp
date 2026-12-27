@@ -70,13 +70,15 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
   When a pillar passes in front of the locked enemy the lock holds for 40 steps. A boss is never hidden, since it could be
   hidden by itself. If rays say that everything is hidden, the mod does without them.
 - following must not steer into things. At each step the mod looks a bit more than a second of flight ahead, along the way the
-  ship would take: five rays (middle, both wings, top, belly) for walls, arches, rocks and the ground, and the boxes of all
+  ship would take: rays along the middle and all around the hull, two of them in a spiral so that the edge of a thin plate
+  can't slip between the others, for walls, arches, rocks and the ground, and the boxes of all
   loose objects nearby with their speed for mines, asteroids, debris and other enemies. The submarine turns slowly and looks
   twice as far ahead in time. If something is there, the ship is led
-  past it on the side that is free, and if no side is, the mod lets go. Where rays can't be cast, the lock works but the ship
+  past it on the side that is free and inside its lane, and if no side is, the mod lets go. Where rays can't be cast, the lock works but the ship
   is not steered. The player's stick always wins.
 - when the target is gone while the ship is on its way around something, the mod finishes that: for 3 s (1.5 s once the button
-  is let go) it keeps the ship clear of what is straight ahead, and does nothing if the way is free.
+  is let go) it keeps the ship clear of what is straight ahead, the enemy just released included, and does nothing if the way
+  is free.
 - asteroids and door latches are only picked when the player presses right on one and no enemy is near.
 - the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
   shots and bombs know how to home: they get the target itself.

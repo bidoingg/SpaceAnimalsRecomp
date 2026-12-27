@@ -60,8 +60,8 @@ static _Atomic uint64_t g_verrouille_ms;                // la dernière fois qu'
 static atomic_int g_rapport = 1778;                     // largeur / hauteur de l'image, en millièmes
 static int g_son_visee[SONS_VISEE];
 
-#define FINIR 3000000000ull         // ns : la cible perdue, combien de temps il garde le vaisseau de ce qui est devant
-#define FINIR_LACHE 1500000000ull   // et si le joueur a lâché le bouton
+#define FINIR 180         // la cible perdue, combien d'étapes du jeu il garde le vaisseau de ce qui est devant : 3 s, plus au ralenti
+#define FINIR_LACHE 90    // et si le joueur a lâché le bouton
 #define FRAIS 300000000ull   // ns : au-delà, ce qui a été publié est vieux (au plus lent, une étape dure 83 ms)
 static int frais(uint64_t t, uint64_t quand) { return quand && (int64_t)(t - quand) < (int64_t)FRAIS; }
 
@@ -114,9 +114,10 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
     static V3 rail;
     static Ecart ecart;
     static uint64_t large;   // la dernière fois qu'il a passé 700 de côté, dans son couloir
-    static uint64_t finir;   // plus de cible, mais le suivi a pu mettre le vaisseau en face de quelque chose : jusque-là, il l'en écarte
+    static uint64_t haute;   // 620 de haut
+    static int finir;        // plus de cible, mais le suivi a pu mettre le vaisseau en face de quelque chose : encore tant d'étapes, il l'en écarte
     g_etape++;
-    if (nouveau) memset(&g_vues, 0, sizeof g_vues), vitesse = tourne = monte = 0, large = finir = 0, v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
+    if (nouveau) memset(&g_vues, 0, sizeof g_vues), vitesse = tourne = monte = 0, large = haute = 0, finir = 0, v = (Verrou){0}, s.v = v, s.cherche = 0, atomic_store(&g_verrou_mis, 0);
     if (!pilote || !bons) {   // pause, cinématique : la cible attend, rien n'est montré
         atomic_store(&g_verrouille, 0);
         s.pilote = 0;
@@ -127,12 +128,15 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
     suite_ajouter(&s.reticule, ns, &r);
 
     const int mode = reglage(R_VERROU), tenu = atomic_load(&g_verrou_tenu), geste = atomic_exchange(&g_geste, 0);
-    const int voulu = g_vise_sure && mode && !a_la_souris() && !a_plusieurs(ns / 1000000u) && (mode == 1 ? tenu : mode == 2 ? atomic_load(&g_verrou_mis) : 1);
+    const int permis = g_vise_sure && mode && !a_la_souris() && !a_plusieurs(ns / 1000000u);
+    const int voulu = permis && (mode == 1 ? tenu : mode == 2 ? atomic_load(&g_verrou_mis) : 1);
     const int seul = mode == 3 && !tenu;
     const Verrou etait = v;
     int fait = V_RIEN;
-    if (!voulu && finir > ns + FINIR_LACHE) finir = ns + FINIR_LACHE;
-    if (!voulu && !v.actif && ns >= finir) {
+    if (finir > 0) finir--;
+    if ((!voulu || seul) && finir > FINIR_LACHE) finir = FINIR_LACHE;
+    if (!permis) finir = 0;
+    if (!voulu && !v.actif && !finir) {
         v.depuis = 0, g_vues.depuis = g_etape + 1;
         s.v = v, s.cherche = 0, s.seul = 0, s.atteint = 0, s.voie = (Voie){0};
     } else {
@@ -144,11 +148,15 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         else tourne = monte = 0;
         rail = w.rail;
         Axe a = {.d = unitaire(moins(loin, pres)), .portee = portee * borne((float)reglage(R_PORTEE), 50, 150) / 100.0f, .laser = portee_laser(&w),
-                 .rails = !w.libre, .fige = w.fige, .glisse = w.genre == ARWING && !w.libre && frais(ns, w.ns) && fini(w.rail), .rail = w.rail, .milieu = w.milieu, .tourne = tourne, .monte = monte,
+                 .rails = !w.libre, .fige = w.fige, .glisse = w.genre == ARWING && !w.libre && frais(ns, w.ns) && fini(w.rail), .couloir = w.genre != LANDMASTER && !w.libre && frais(ns, w.ns) && fini(w.rail), .rail = w.rail, .milieu = w.milieu, .tourne = tourne, .monte = monte,
                  .vire = !frais(ns, w.ns) || !fini(w.rail) || w.genre == LANDMASTER ? 0 : w.genre == BLUE_MARINE ? VIRE_SOUSMARIN : w.libre ? 55 : 69};
         a.o = frais(ns, w.ns) ? w.pos : moins(pres, fois(a.d, 1200));
-        if (a.glisse && norme(moins(a.o, a.milieu)) < 2500 && fabsf(scalaire(moins(a.o, a.milieu), unitaire(vectoriel(a.rail, v3(0, 0, 1))))) > 710) large = ns;
-        a.large = large && ns - large < 6000000000u;
+        if (a.glisse && norme(moins(a.o, a.milieu)) < 2500) {   // jusqu'où va son couloir, ici ? Il l'apprend en y allant
+            const V3 e = moins(a.o, a.milieu), cote = unitaire(vectoriel(a.rail, v3(0, 0, 1)));
+            if (fabsf(scalaire(e, cote)) > 710) large = ns;
+            if (fabsf(scalaire(e, vectoriel(cote, a.rail))) > 622) haute = ns;
+        }
+        a.large = large && ns - large < 6000000000u, a.haute = haute && ns - haute < 6000000000u;
         const float normale = w.genre == BLUE_MARINE ? 400 : 1200, va = norme(moins(a.o, avant)) / ETAPE;
         if (vitesse < 1) vitesse = normale;
         if (va > normale / 4 && va < 6000) vitesse += 0.1f * (va - vitesse);
@@ -160,8 +168,8 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
                      scalaire(moins(loin, a.o), a.d), norme(moins(x, fois(a.d, scalaire(x, a.d)))), frais(ns, w.ns) ? "" : " (no news of the ship)");
             axe_dit = ns;
         }
-        const int n = voulu ? recenser(c, vm, &a, &v, reglage(R_PARTIES), cibles) : 0;
-        const uint64_t vaisseau = n || ns < finir || v.actif ? objet_lie(c, vm, moi, 0x50, NULL) : 0, armes = vaisseau ? objet_lie(c, vm, vaisseau, 0x100, NULL) : 0;
+        const int vus = voulu || finir ? recenser(c, vm, &a, &v, reglage(R_PARTIES), cibles) : 0, n = voulu ? vus : 0;   // il compte aussi les obstacles
+        const uint64_t vaisseau = n || finir || v.actif ? objet_lie(c, vm, moi, 0x50, NULL) : 0, armes = vaisseau ? objet_lie(c, vm, vaisseau, 0x100, NULL) : 0;
         if (armes && g_trace) dire_constantes(armes);
         if (armes) regarder(c, vm, armes, &a, &v, cibles, n);
         a.morte = v.actif && !en_vie(v.cle);
@@ -173,12 +181,13 @@ static void viser(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, int nouveau,
         s.v = v, s.cherche = cherche, s.seul = seul, s.axe = a.d;
         s.atteint = v.actif && !v.ferme && !v.bombe && !v.cachee && v.dist - v.rayon < portee_laser(&w) && v.angle <= (float)reglage(R_FLECHIR) + 1;
         if (!v.actif || seul || !n || fait != V_RIEN) ecart = (Ecart){0};
-        if (v.actif) finir = 0;
-        else if (etait.actif && !seul_avant) finir = ns + (voulu ? FINIR : FINIR_LACHE);
-        if (!v.actif && ns < finir && a.vire > 0 && armes) {   // tout droit devant lui, comme si rien ne le menait : si c'est libre, il ne fait rien
+        const int tenue = v.actif && !seul;
+        if (tenue) finir = 0;
+        else if (etait.actif && !seul_avant && permis) finir = voulu && !seul ? FINIR : FINIR_LACHE;
+        if (!tenue && finir && a.vire > 0 && armes) {   // tout droit devant lui, comme si rien ne le menait : si c'est libre, il ne fait rien
             const Verrou devant = {.p = plus(a.o, fois(a.rails ? a.rail : a.d, 8000))};
             chercher_voie(c, vm, armes, &a, &devant, vitesse, 1, NULL, &s.voie);
-        } else if (!v.actif || seul || !n) s.voie = (Voie){0};
+        } else if (!tenue || (!n && !v.perdu)) s.voie = (Voie){0};
         else chercher_voie(c, vm, armes, &a, &v, vitesse, w.genre != LANDMASTER, w.genre != LANDMASTER && reglage(R_FLECHIR) >= 8 ? &ecart : NULL, &s.voie);
         if (v.actif) {
             const Endroit e = montrer(c, vm, &v, &a);
@@ -324,16 +333,16 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         : lire_i(etat + 0x7c) == 1 ? "cockpit view"   // la vue intérieure filtre et tourne le stick à sa façon
         : souris ? "mouse" : !lire_stick(c, vm, &commandes, stick) ? "no stick" : NULL;
     if (refus) stick[0] = stick[1] = 0;
+    // La cible perdue, il finit d'écarter le vaisseau de ce qui est devant (voir viser).
+    const int finit = (!s.v.actif || s.seul) && s.voie.detour && s.pilote && frais(ns, s.ns) && reglage(R_VERROU);
     // Le vaisseau suit une copie de ce stick (-60 à 60) : c'est elle que l'on remplace.
     Vol e = {.genre = genre, .libre = w.libre, .pos = w.pos, .axe = s.axe, .tangage = lire_f(moi + 0x1ac), .lacet = lire_f(moi + 0x1b0),
-             .rail_tangage = lire_f(etat + 0x1ac), .rail_lacet = lire_f(etat + 0x1b0), .jx = borne(stick[0] * 60, -60, 60),
+             .rail_tangage = lire_f(etat + 0x1ac), .rail_lacet = lire_f(etat + 0x1b0), .sans = finit, .jx = borne(stick[0] * 60, -60, 60),
              .jy = borne(stick[1] * 60, -60, 60)};
     // Vers un mur ou une mine, il ne suit pas : il passe à côté si c'est libre, sinon le joueur le mène seul. La tourelle du
     // Landmaster, elle, peut toujours viser.
-    // La cible perdue, il finit d'écarter le vaisseau de ce qui est devant (voir viser).
-    const int finit = !s.v.actif && s.voie.detour && s.pilote && frais(ns, s.ns) && reglage(R_VERROU);
     const int detour = vise || finit ? s.voie.detour : 0, barre = !detour && (s.voie.barre || s.v.cachee >= 6);
-    const int voulu = !refus && (finit || (vise && !s.seul && !s.v.perdu && (!barre || genre == LANDMASTER)));
+    const int voulu = !refus && (finit || (vise && !s.seul && (!s.v.perdu || detour) && (!barre || genre == LANDMASTER)));
     V3 ou = vise ? interception(w.pos, s.v.p, s.v.v, LASER_VITESSE, LASER_BOITE) : w.pos;
     if (detour) ou = plus(w.pos, fois(s.voie.sens, 5000));   // loin : de près, le suivi s'efface, un détour non
     else if (vise) ou = plus(ou, s.voie.ecart);   // un peu à côté : chercher_voie l'a vérifié
@@ -358,6 +367,10 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
         static const char *refus_avant = "";
         const float brut[2] = {lire_f(entree + 0x118), lire_f(entree + 0x11c)};
         etapes++, ecarts += !refus && memcmp(brut, stick, sizeof brut);
+        static float bouclier;
+        const float reste = lire_f(etat + 0xac);
+        if (reste < bouclier - 5 && bouclier - reste < 1000) dire_choc(c, vm, objet_lie(c, vm, moi, 0x100, NULL), w.pos, bouclier, reste);
+        bouclier = reste;
         if (refus != refus_avant) api->log("check following: %s", refus ? refus : "allowed");
         refus_avant = refus;
         if (ns - dernier > 500000000u) {
