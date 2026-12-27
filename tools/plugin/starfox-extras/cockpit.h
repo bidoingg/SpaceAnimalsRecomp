@@ -20,7 +20,7 @@ static struct { uint64_t camera; Q4 q; } g_navire = {0, {0, 0, 0, 1}};   // sous
 static atomic_int g_vifs;                                  // les écrans montrent les vraies valeurs : ceux du modèle s'éteignent
 static atomic_int g_camera_tourne = 1;                     // l'option du jeu : la caméra penche avec le vaisseau
 static int g_modeles_surs, g_panneaux_surs;                // les fonctions du jeu qu'il y faut sont bien là
-static _Atomic int g_niveau;                               // (essais) le niveau de détail demandé pour l'intérieur des cinématiques
+static _Atomic int g_niveau = 4;                           // le niveau de détail de l'intérieur détaillé : celui des cinématiques (force_lod_cinematic, 0x93f1ac0)
 static _Atomic int g_sans;                                 // (essais) RECOMP_EXTRAS_COCKPIT : ce que l'on laisse de côté
 enum { SANS_PANNEAUX = 1, SANS_NOIR = 2, SANS_CAMERA = 4 };
 
@@ -705,7 +705,7 @@ static void sur_modeles(SarCpu *c) {
             pivot = v3(1, 0, 1.8f + h);
             ecrire_pivot(c, vm, &m[0], plus(pivot, tonneau)), ecrire_booleen(c, vm, &m[0], P_A_PIVOT, 1);
             ecrire_booleen(c, vm, &m[0], P_VISIBLE, 1), ecrire_booleen(c, vm, &m[1], P_VISIBLE, 0);
-            ecrire_niveau(c, vm, &m[0], g_niveau);   // le plus fin : les autres n'ont pas d'intérieur, et le jeu en prend un quand il vole
+            ecrire_niveau(c, vm, &m[0], g_niveau);   // les autres n'ont pas d'intérieur, et le jeu en prend un quand il vole
             atomic_store(&g_fiche_corps, jeton(fiche_du(&m[0])));
             echange = 1;
         } else if (echange) {   // le jeu a déjà choisi le modèle à montrer

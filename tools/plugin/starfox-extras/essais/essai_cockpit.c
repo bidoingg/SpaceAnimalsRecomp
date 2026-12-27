@@ -512,7 +512,7 @@ static void essai_modeles(void) {
     regler(R_HAUSSE, 1), regler(R_INTERIEUR, 1);
     etapes_cockpit(3, kRien);
     VOIR(g_corps_o[0x54] && !g_verriere_o[0x54] && g_corps_o[0x5d] && fabsf(pivot_de(g_corps_o).z - 2.7f) < 0.01f && fabsf(pivot_de(g_corps_o).x - 1) < 0.01f, "l'intérieur du vaisseau : pivot (%f, %f, %f)", pivot_de(g_corps_o).x, pivot_de(g_corps_o).y, pivot_de(g_corps_o).z);
-    VOIR(EC(g_corps_o + 0x48, int32_t) == 0, "le niveau le plus fin");
+    VOIR(EC(g_corps_o + 0x48, int32_t) == 4, "le niveau des cinématiques");
     VOIR(g_plans[0] == 1 && g_plans[1] == 0 && plans_rendus(), "vu de près : de %f à %f", g_plans[0], g_plans[1]);
     g_lentille_o[0x62] = 1;
     etapes_cockpit(1, kRien);
