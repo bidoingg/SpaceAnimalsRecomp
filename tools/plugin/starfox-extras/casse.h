@@ -18,6 +18,7 @@
 #define TYPE_LOUP 0xc88328b9u      // wolf ; p_no 4 à 7 : l'équipe Star Wolf (les autres : Bill, Katt, des missiles...)
 #define TYPE_TRAINEE 0x2adc600cu   // enemy_smoke_trail
 #define NOM_TRAINEE 0xc1072bb      // « enemy_smoke_trail.vscript »
+#define TRAINEES_MAX 256           // ce que tient la liste des fumées : chaque vaisseau abattu en a une tant qu'il tombe
 #define AILE_Y 36.0f               // où viser une aile : son bout est à 64, mais la boîte de collision s'arrête à 40
 #define ETAT_VIDE 11               // aucun état du script ne porte ce numéro : ce tour-là, il ne décide de rien
 
@@ -117,11 +118,11 @@ static int est_le_coeur(uint64_t o, int x, int partie) {
     }
 }
 
-enum { MARQUE_AILE, MARQUE_MOTEURS, MARQUE_POINT };
+enum { MARQUE_AILE, MARQUE_MOTEURS, MARQUE_POINT, MARQUE_LAME };   // vrille : MARQUE_LAME, l'aile d'un chasseur ordinaire
 typedef struct {
     uint8_t genre, rouge, choisie, vue;   // vue : à dessiner
     uint64_t cassee;   // depuis quand (ns) : un éclat, puis plus rien
-    Suite s[3];        // l'aile : à la coque, puis ses deux bouts ; les réacteurs : deux ; un point : un seul
+    Suite s[3];        // l'aile : à la coque, puis ses deux bouts ; les réacteurs : deux ; un point : un seul ; une lame : à la coque, puis son bout
 } Marque;
 #define MARQUES_MAX (PARTIES_MAX + 4)
 typedef struct { uint64_t ns, depuis; uint32_t qui; int n; Marque m[MARQUES_MAX]; } Marques;
@@ -140,6 +141,7 @@ static int montrer_point(SarCpu *c, uint64_t vm, const Coque *k, V3 ou, float ta
     suite_ajouter(s, ns, &x);
     return dedans;
 }
+static int vrille_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, uint64_t o, const Candidat *k, int n, uint32_t qui, uint64_t ns, Marque *m);   // vrille.h
 // À chaque étape où une cible est verrouillée, une fois qu'elle est choisie. k, n : ce que recenser() a trouvé.
 static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, int seul, const Candidat *k, int n, uint64_t ns) {
     static Marques m;
@@ -186,6 +188,7 @@ static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *
             suite_ajouter(&q->s[0], ns, &e);
         }
     }
+    if (montree && !m.n) m.n = vrille_montrer(c, vm, vaisseau, a, v, o, k, n, qui, ns, m.m);   // vrille : les ailes d'un chasseur ordinaire
     if (g_trace && !avant && m.n) api->log("breakable parts: %d shown on %.40s, player %d, part %d picked", m.n, nom_type(lire64(o)), lire_i(o + 0x344), v->cle.partie);
     if (!avant) m.depuis = ns;
     m.ns = ns, m.qui = qui;
@@ -222,8 +225,39 @@ static int retenir(SarCpu *c, uint64_t vm, uint64_t moi, const Valeur *lui, uint
     return 1;
 }
 
-// La fumée d'une aile cassée : celle que le jeu laisse derrière un vaisseau abattu. Il la fait suivre le milieu du vaisseau ; on
-// la lui reprend pour la tenir au bout de l'aile. Lâchée, elle s'éteint d'elle-même après 1,4 s.
+// La fumée que le jeu laisse derrière un vaisseau abattu suit le milieu du vaisseau (transf : la fiche de son transform). Celle-là,
+// mais pas `sauf` : on la lui reprend. Rend 1 si elle est à nous (*k) ; *n : combien le jeu en a, TRAINEES_MAX s'il en a plus que la
+// liste n'en tient (celle-là n'y est alors peut-être pas). (Aussi pour vrille.h.)
+static int fumee_prendre(SarCpu *c, uint64_t vm, uint64_t transf, uint64_t sauf, Cle *k, int *n) {
+    uint64_t f[TRAINEES_MAX];
+    *n = requete(c, vm, TYPE_TRAINEE, NOM_TRAINEE, 0, f, TRAINEES_MAX);
+    for (int j = 0; j < *n; j++) {
+        if (!bonne(f[j]) || f[j] == sauf) continue;
+        const Cle x = {f[j], lire_i(f[j] + 0x40), -1};
+        const uint64_t o = objet_de(x.rec, x.gen);
+        if (!est_type(o, TYPE_TRAINEE) || lire_o(o + 0x50) != 0x12 || lire64(o + 0x40) != transf) continue;
+        const Valeur lui = valeur_composant(x), personne = valeur_cible(NULL);
+        ecrire(c, vm, &lui, P_SUIT, &personne);
+        *k = x;
+        return 1;
+    }
+    return 0;
+}
+// Et on la tient à cet endroit du vaisseau, donné dans ses axes. Rend 0 si elle n'est plus là. Lâchée, elle s'éteint d'elle-même
+// après 1,4 s.
+static int fumee_tenir(SarCpu *c, uint64_t vm, uint64_t entite, Cle k, V3 ou) {
+    const uint64_t o = objet_de(k.rec, k.gen);
+    Valeur place;
+    V3 p;
+    float t;
+    if (!o) return 0;
+    if (!lien(c, vm, o, 0x58, &place) || !placer(c, vm, entite, ou, &p, &t)) return 1;
+    const Valeur la = valeur(6, &p, sizeof p), elle = valeur_composant(k);
+    ecrire(c, vm, &place, P_POSITION, &la);
+    ecrire_f(c, vm, &elle, P_MINUTERIE, 0);
+    return 1;
+}
+// La fumée d'une aile cassée : celle-là, demandée au jeu pour ce vaisseau, et tenue au bout de l'aile.
 static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse *b) {
     uint64_t transf = 0;
     if (!g_fumee_sure || !objet_lie(c, vm, moi, 0xf8, &transf)) return;
@@ -237,41 +271,29 @@ static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse 
             b->fumee[i].etat = FUMEE_CHERCHEE, b->fumee[i].essais = 0, b->fumee[i].fois++;
         }
         if (b->fumee[i].etat == FUMEE_CHERCHEE) {   // une requête ne la voit parfois qu'à l'étape suivante
-            uint64_t f[32];
-            const int n = requete(c, vm, TYPE_TRAINEE, NOM_TRAINEE, 0, f, 32);
-            for (int j = 0; j < n && b->fumee[i].etat == FUMEE_CHERCHEE; j++) {
-                if (!bonne(f[j]) || f[j] == b->fumee[!i].cle.rec) continue;
-                const Cle k = {f[j], lire_i(f[j] + 0x40), -1};
-                const uint64_t o = objet_de(k.rec, k.gen);
-                if (!est_type(o, TYPE_TRAINEE) || lire_o(o + 0x50) != 0x12 || lire64(o + 0x40) != transf) continue;
-                const Valeur lui = valeur_composant(k), personne = valeur_cible(NULL);
-                ecrire(c, vm, &lui, P_SUIT, &personne);
-                b->fumee[i].cle = k, b->fumee[i].etat = FUMEE_TENUE;
+            int n;
+            if (fumee_prendre(c, vm, transf, b->fumee[!i].cle.rec, &b->fumee[i].cle, &n)) {
+                b->fumee[i].etat = FUMEE_TENUE;
                 if (g_trace) api->log("breakable parts: smoke on wing %d after %d steps", i, b->fumee[i].essais);
-            }
-            if (b->fumee[i].etat == FUMEE_CHERCHEE && ++b->fumee[i].essais > 40) {
+            } else if (++b->fumee[i].essais > 40) {
                 b->fumee[i].etat = FUMEE_PERDUE;
-                if (g_trace) api->log("breakable parts: no smoke found for wing %d, %d trails in the game", i, n);
+                if (g_trace) api->log("breakable parts: no smoke found for wing %d, %d%s trails in the game", i, n, n >= TRAINEES_MAX ? " or more" : "");
             }
         }
-        if (b->fumee[i].etat == FUMEE_TENUE) {
-            const uint64_t o = objet_de(b->fumee[i].cle.rec, b->fumee[i].cle.gen);
-            Valeur place;
-            V3 p;
-            float t;
-            if (!o) {   // éteinte sans nous, par exemple l'option ôtée un moment : une autre, mais pas sans fin
-                b->fumee[i].etat = b->fumee[i].fois < 8 ? FUMEE_DEMANDEE : FUMEE_PERDUE, b->fumee[i].cle = (Cle){0};
-                if (g_trace) api->log("breakable parts: the smoke of wing %d is gone", i);
-                continue;
-            }
-            if (!lien(c, vm, o, 0x58, &place) || !placer(c, vm, entite, v3(10, kCote[i] * 56, 0), &p, &t)) continue;
-            const Valeur la = valeur(6, &p, sizeof p), elle = valeur_composant(b->fumee[i].cle);
-            ecrire(c, vm, &place, P_POSITION, &la);
-            ecrire_f(c, vm, &elle, P_MINUTERIE, 0);
+        if (b->fumee[i].etat == FUMEE_TENUE && !fumee_tenir(c, vm, entite, b->fumee[i].cle, v3(10, kCote[i] * 56, 0))) {
+            // éteinte sans nous, par exemple l'option ôtée un moment : une autre, mais pas sans fin
+            b->fumee[i].etat = b->fumee[i].fois < 8 ? FUMEE_DEMANDEE : FUMEE_PERDUE, b->fumee[i].cle = (Cle){0};
+            if (g_trace) api->log("breakable parts: the smoke of wing %d is gone", i);
         }
     }
 }
 
+// Une aile cède : le bruit, et la manette. (Aussi pour vrille.h.)
+static void craquer(void) {
+    sonner(SON_CASSE);
+    const float force[] = {0, 0.5f, 0.8f, 1.0f}, f = force[reglage(R_SECOUSSE)];
+    if (hud && f > 0) hud->rumble(0.9f * f, 0.45f * f, 190);
+}
 // Un tir du joueur vient de lui prendre `perte` points de vie : pour quelle partie ?
 static void compter(SarCpu *c, uint64_t vm, const Valeur *lui, Blesse *b, int tir, int perte, int reste, uint64_t ns) {
     Vise s;
@@ -286,9 +308,7 @@ static void compter(SarCpu *c, uint64_t vm, const Valeur *lui, Blesse *b, int ti
             if (b->coups[i] >= coups_qu_il_faut()) {
                 quoi = i ? "right wing, broken" : "left wing, broken";
                 b->cassees |= 1 << i, b->quand[i] = ns, b->fumee[i].etat = FUMEE_DEMANDEE;
-                sonner(SON_CASSE);
-                const float force[] = {0, 0.5f, 0.8f, 1.0f}, f = force[reglage(R_SECOUSSE)];
-                if (hud && f > 0) hud->rumble(0.9f * f, 0.45f * f, 190);
+                craquer();
             }
         } else if (casse_montree()) {
             const int plus_ = perte * (borne((float)reglage(R_MOTEUR), 100, 400) - 100) / 100 + 0.5f, laisse_ = reste - plus_ < 1 ? 1 : reste - plus_;
@@ -388,9 +408,9 @@ static void casse_dessiner(const SarHudCanvas *c, Toile *t, const Vise *s, uint6
     const float u = c->scale, W = c->width, H = c->height, monte = borne((float)(int64_t)(ns - m.depuis) * 1e-6f / 160, 0, 1);
     const float bat = 0.5f + 0.5f * sinf((float)(ns / 1000000u % 1000u) * 0.0062831853f);   // un battement par seconde
     float cx = 0, cy = 0, zoom = 1;   // le milieu du vaisseau, d'où ses marques s'écartent quand il est loin
-    if (m.n >= 2 && m.m[0].genre == MARQUE_AILE) {
+    if (m.n >= 2 && (m.m[0].genre == MARQUE_AILE || m.m[0].genre == MARQUE_LAME)) {   // vrille : d'un bout d'aile à l'autre, 128 ou 92
         const Endroit g = suite_lire(&m.m[0].s[0], ns), d = suite_lire(&m.m[1].s[0], ns);
-        cx = 0.5f * (g.x + d.x), cy = 0.5f * (g.y + d.y), zoom = borne(LARGEUR_MIN * u / fmaxf(128 * g.r * H / 5, 1), 1, 6);
+        cx = 0.5f * (g.x + d.x), cy = 0.5f * (g.y + d.y), zoom = borne(LARGEUR_MIN * u / fmaxf((m.m[0].genre == MARQUE_AILE ? 128 : 92) * g.r * H / 5, 1), 1, 6);
     }
     for (int i = 0; i < m.n; i++) {
         const Marque *x = &m.m[i];
@@ -398,19 +418,19 @@ static void casse_dessiner(const SarHudCanvas *c, Toile *t, const Vise *s, uint6
         const uint32_t ton = x->rouge ? 0x3A30FFu : 0x32D2FFu;
         const float fort = monte * (x->choisie ? 0.72f + 0.20f * bat : 0.42f);
         Endroit e[3];
-        const int combien = x->genre == MARQUE_AILE ? 3 : x->genre == MARQUE_MOTEURS ? 2 : 1;
+        const int combien = x->genre == MARQUE_AILE ? 3 : x->genre == MARQUE_POINT ? 1 : 2;   // vrille : une lame en a deux aussi
         int dedans = 1;
         for (int j = 0; j < combien; j++) {
             e[j] = suite_lire(&x->s[j], ns), dedans &= e[j].dedans;
             if (zoom > 1) e[j].x = cx + (e[j].x - cx) * zoom, e[j].y = cy + (e[j].y - cy) * zoom, e[j].r *= zoom;
         }
         if (!dedans) continue;
-        if (x->genre == MARQUE_AILE) {
+        if (x->genre == MARQUE_AILE || x->genre == MARQUE_LAME) {   // vrille
             const float k = x->cassee ? (float)(int64_t)(ns - x->cassee) / (float)ECLAT : 0;
             if (k >= 1 || k < 0) continue;
             const float l0 = fmaxf(e[0].r * H * 2, 5 * u) * (1 + 1.5f * k), l1 = l0 * 0.38f;
             const uint32_t col = x->cassee ? couleur(melange(0xFFFFFFu, 0x2A6CFFu, borne(k * 2, 0, 1)), 1 - k) : couleur(ton, fort);
-            for (int j = 1; j < 3; j++) {
+            for (int j = 1; j < combien; j++) {
                 lame_entre(t, e[0].x * W, e[0].y * H, e[j].x * W, e[j].y * H, l0 + 3 * u, l1 + 3 * u, couleur(0, 0.30f * (x->cassee ? 1 - k : monte)));
                 lame_entre(t, e[0].x * W, e[0].y * H, e[j].x * W, e[j].y * H, l0, l1, col);
             }

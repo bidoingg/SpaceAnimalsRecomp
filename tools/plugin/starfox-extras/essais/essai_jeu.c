@@ -205,7 +205,8 @@ static const struct { uint32_t cle, ou; uint8_t type, n; } kEcrits[] = {   // le
     {0xa0e837, 0x120, 5, 8}, {0xa0e036, 0x118, 5, 8}, {0x240a80f, 0xe0, 0x12, 24}, {0x601c07, 0x54, 3, 1}, {0xc0a016, 0xd8, 6, 12}, {0x602510, 0x5d, 3, 1}, {0x201004, 0x48, 1, 4},
     {0x231056, 0x348, 1, 4}, {0x202409, 0x5c, 1, 4}, {0x22f44f, 0x32c, 1, 4}, {0x24c0b8, 0x4f8, 1, 4}, {0x24c4b9, 0x4fc, 1, 4}, {0x8458a2, 0x490, 4, 4},   // casse
     {0x2400801, 0x40, 0x12, 24}, {0x800000, 0x38, 4, 4}, {0xc02003, 0x200, 6, 12},
-    {0x609d2b, 0xd5, 3, 1}, {0x60a02e, 0xd8, 3, 1}, {0x60a735, 0xdf, 3, 1}};   // film
+    {0x609d2b, 0xd5, 3, 1}, {0x60a02e, 0xd8, 3, 1}, {0x60a735, 0xdf, 3, 1},    // film
+    {0x22f04e, 0x328, 1, 4}, {0x23245b, 0x35c, 1, 4}, {0x236c6d, 0x3a4, 1, 4}};   // vrille
 static struct { uint64_t ou; uint8_t oui; } g_attend[64];   // les booléens écrits par un script pour un autre : comme dans le jeu, vus à la phase suivante
 static int g_differe, g_nattend;
 static int (*g_autre_appel)(SarCpu *, uint64_t);   // les fonctions que seul un autre programme d'essai connaît
@@ -275,7 +276,7 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         g_recherches++;
         const uint32_t veut = EC(a0 + 0x18, uint32_t);
         VOIR((!EC(a0, uint64_t) || EC(a0, uint64_t) == adr(g_vm)) && EC(a0 + 8, uint64_t) == adr(g_moteur) && (veut != 0x8bea816f || !strcmp((char *)(uintptr_t)EC(a0 + 0x10, uint64_t), "enemy_base.vscript")), "requête %x : %llx %llx « %.20s »", veut, (unsigned long long)EC(a0, uint64_t), (unsigned long long)EC(a0 + 8, uint64_t), (char *)(uintptr_t)EC(a0 + 0x10, uint64_t));
-        VOIR(veut == 0x8bea816f || veut == 0xfcf971ba || veut == 0x1efc502d || veut == 0x2adc600c || veut == TYPE_JAUGES || veut == TYPE_FLOU, "requête d'un type inconnu : %x", veut);
+        VOIR(veut == 0x8bea816f || veut == 0xfcf971ba || veut == 0x1efc502d || veut == 0x2adc600c || veut == TYPE_JAUGES || veut == TYPE_FLOU || veut == TYPE_ANIMATION, "requête d'un type inconnu : %x", veut);
         for (int j = 0; j < g_ncomps; j++) {
             const uint64_t fi = adr(g_comps + 0x58 * j), o = EC(fi, uint64_t);
             const uint64_t t = EC(o, uint64_t), l = EC(t + 0x128, uint64_t);
@@ -343,7 +344,7 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         VOIR(a0 == EC(g_appli + 0xa20, uint64_t) && !strcmp((char *)(uintptr_t)a1, "sim.speed_factor"), "variable");
         VOIR(g_vregs[0][0] >= 0.1f && g_vregs[0][0] <= 1, "vitesse %f", g_vregs[0][0]);
         EC(g_appli + 0x148c, float) = g_vregs[0][0];
-    } else if (g_autre_appel && g_autre_appel(c, f)) {   // casse
+    } else if (g_autre_appel && g_autre_appel(c, f)) {   // casse, vrille
     } else VOIR(0, "appel de main+0x%llx", (unsigned long long)f);
     salir(c);
     return c->x[0] = rend;
@@ -1788,7 +1789,7 @@ static void essai_bruit(void) {
 }
 
 int main(int n, char **v) {
-    g_dossier = n > 1 ? v[1] : NULL;
+    g_dossier = n > 1 && *v[1] ? v[1] : NULL;   // « "" 2 » : un quart des essais, sans images
     g_mem = mmap(NULL, MAIN_TAILLE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     g_ents = calloc(NB, 0xb8), g_comps = calloc(NB, 0x58), g_liens = calloc(NB, 16), g_moteur = calloc(1, 0x200), g_appli = calloc(1, 0x2000), g_vm = calloc(1, 0x100);
     for (int f = 0; f < F_NB; f++) memcpy(g_mem + kFonctions[f].adresse, kFonctions[f].debut, 16);
