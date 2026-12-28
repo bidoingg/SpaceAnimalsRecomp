@@ -1208,6 +1208,7 @@ static void options_film(const SarUiBuilder *b) {
     const int jeu = ui->host == SAR_UI_HOST_GAME;
     b->section(b, "Kill cam");
     if (jeu && !g_film_sur) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
+    else if (jeu && !hud) b->text(b, SAR_UI_TONE_WARN, "Not available in this build of the game: see the top of this page.");
     b->disabled(b, !reglage(R_RALENTI));
     choix(b, R_FILM, "Kill cam", "When you shoot an enemy down in slow motion, another camera shows it, slower still. Your ship waits where it is and nothing can hurt it, until a second after you are back. "
           "Press any button other than fire to skip it. Arwing only; Star Wolf's ships always get one, bosses never.", quand);
@@ -1221,6 +1222,15 @@ static void options_film(const SarUiBuilder *b) {
 
 static void options(const SarUiBuilder *b, void *user) {
     (void)user;
+    // Le moteur d'origine, sans l'extension « hud » : une mise à jour du lanceur l'a remis à la place de celui avec lequel le mod a été
+    // installé (vu le 28 décembre : le film d'un tir réussi ne venait jamais). Rien de ce que le mod dessine ou fait entendre ne marche
+    // alors, et seul le journal le disait.
+    if (ui->host == SAR_UI_HOST_GAME && !hud) {
+        b->section(b, "Part of this mod is off");
+        b->text(b, SAR_UI_TONE_WARN, "This build of the game lacks the engine support this mod was installed with: the launcher probably updated the game and put the standard engine back. "
+                                     "Until that support is restored, nothing this mod draws on screen or plays works: no hit marker, target marks, slow motion gauge, sounds, "
+                                     "controller kick, matching button icons, mission timer or kill cam. Aiming help and slow motion themselves still work.");
+    }
     b->section(b, "Hit markers");
     bascule(b, R_MARQUEUR, "Hit marker", "Flashes a mark on the reticle when one of your shots does damage.");
     static const char *const styles[] = {"Arwing wings", "Lock-on corners", "Classic X"};
