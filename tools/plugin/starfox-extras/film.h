@@ -799,8 +799,10 @@ static void film_filmer(SarCpu *c, uint64_t vm, uint64_t moi) {
     }
     if (!fini(ou) || !isfinite(champ) || !isfinite(q.w)) return;
     if (!film_donner(c, vm, moi, ou, q, borne(champ, 5, 120), suite)) return;
-    const float loin = norme(moins(cible, ou)), au_tir = norme(moins(m.tir, ou)), avance = marche(0.35f, 0.85f, m.parcouru / fmaxf(norme(moins(cible, f.prise.depart)), 1));
-    if (f.phase < FILM_RETOUR) film_effets(c, vm, &f, f.prise.genre == PRISE_SUIVRE && f.impact < 0 ? melanger(au_tir, loin, avance) : loin, f.prise.genre == PRISE_SUIVRE && f.impact < 0 ? marche(0, 0.3f, m.t) : 0);
+    // Net sur l'ennemi du début à la fin. Sur le tir d'abord, puis sur lui, tout le lointain était flou pendant l'approche : dans le jeu,
+    // sur Venom, on ne voyait plus où l'on allait.
+    const float loin = norme(moins(cible, ou));
+    if (f.phase < FILM_RETOUR) film_effets(c, vm, &f, loin, f.prise.genre == PRISE_SUIVRE && f.impact < 0 ? marche(0, 0.3f, m.t) : 0);
     prendre();
     g_film_vu.p = ou, g_film_vu.recul = loin, g_film_vu.etape = g_etape, g_film_vu.n++;
     rendre();
