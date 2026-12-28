@@ -23,6 +23,8 @@ effect at once, except where noted. The start screen has no preview of the marke
 | Camera, length, blurred background | Behind your laser all the way to the enemy (with a target lock, from some distance), or waiting at the enemy, or some of each. Two to five seconds | some of each, normal, on |
 | Breakable parts | On the enemy you lock on to, in slow motion or always: red marks what kills it, yellow what cripples it. Flick the right stick left or right to pick a part, then shoot. The ships of the Star Wolf team have two wings that break, and engines that take more damage. Bosses show the parts that can be hurt right now | off |
 | Hits to break a wing, turning lost, engine damage | For the Star Wolf team only. A charged shot or a bomb counts as three hits. A broken wing smokes; the ship turns slower and no longer rolls or loops. While the engines are picked, a shot does more damage than elsewhere, but never the last point: that one is the game's | 3; 40 %; 150 % |
+| Fighter spin-outs | Your shot on the wing of an ordinary fighter shoots it down at once: it rolls toward the lost wing, trailing smoke, then explodes as the game has it. Picked wing: only the wing you picked while locked on. Any wing hit: every laser that lands on a wing. Star Wolf's ships, your wingmen, friends and bosses are left alone | off |
+| Wing size, wings come off | How much of a fighter counts as wing: larger, more spin-outs. And whether the wing that was hit disappears, on the fighters built for it (so far the three-winged fighter seen in Corneria) | 50 %; no |
 | Cockpit view: live screens | In the game's view from the pilot's seat (press minus, View or Create while flying the Arwing; X with the game's N64 buttons), the dashboard's three screens show what your ship is doing. Left: shield, wings, boost, the laser's charge and strength, bombs, gold rings, kills. Middle: the target, or slow motion. Right: a radar with your field of view, and your wingmen's shields. The game's own wing display and map make room, in this view only | off |
 | Dashboard height, only the cockpit's gauges | How far the dashboard is raised, since the game leaves half of its screens below the picture; and whether the game's shield, boost, ring and bomb gauges go too, in this view only. High can cover the foot of a boss's health bar | raised; no |
 | Targeting array | In the cockpit view, a pane of glass beside the reticle shows the locked target as it turns, its distance, the part you aim at, and the health of bosses and aces. It needs the target lock, so it does nothing with the mouse controls | off |
@@ -55,9 +57,9 @@ in the MODS page (or add `starfox-extras` to `mods =` in `recomp.ini`). Because 
 part of the game, once: explosions, trails and flames then slow down with the rest in slow motion. Leave that file out and no
 rebuild is needed; everything else works the same.
 
-`essais/` has six test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
+`essais/` has seven test programs that need neither the game nor its files: `essai_visee.c` for the math (with a model of each
 vehicle), `essai_jeu.c`, which runs the whole mod against a stand-in for the engine, `essai_cockpit.c`, which does the same for
-the cockpit view, `essai_casse.c` for the parts that break, `essai_film.c` for the kill cam (it can save the shots as pictures, drawn with boxes), and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
+the cockpit view, `essai_casse.c` for the parts that break, `essai_vrille.c` for the fighters hit on a wing, `essai_film.c` for the kill cam (it can save the shots as pictures, drawn with boxes), and `essai_tableau.c`, which draws the cockpit's instruments and can save them as pictures. The first lines
 of each say how to build it.
 
 ## How it works
@@ -115,6 +117,27 @@ The parts that break (`casse.h`):
 - the model doesn't change: the wing smokes, but stays in place.
 - on bosses, nothing is written: the marks only show the parts `cibles.h` knows. Red is for the part that carries the boss's own
   life in this phase of the fight.
+
+Fighter spin-outs (`vrille.h`):
+
+- when a shot hits an enemy, one handler of the game (`apply_projectile_damage`) notes it: how much it takes, whose it is, what
+  kind, and where it landed. The enemy's next step counts it. The mod runs that handler, then looks at where the shot landed in
+  the ship's own axes: from a certain distance to its right or left (the wing size option) it is a wing. Only the player's lasers
+  count there, since a charged shot or a bomb bursts all around. A wing picked with the target lock counts whatever the shot and
+  wherever it lands.
+- on a wing, the mod lowers the ship's life to what that shot takes: never higher than it was, and the damage stays the game's.
+  So the game itself shoots the ship down at its next step, with its own fall, explosion, score and mission count.
+- a ship that goes down rolls or tumbles, as the game draws it. The mod asks for the roll, toward the wing that was hit. Which of
+  the game's two values rolls which way is checked on the first fighter that falls: the mod watches its entity turn, and if the
+  other wing went down it turns the rule around, for that ship at once and for every later one. A line in the log says which.
+- the fighters of the scripts `wolf` and `kt_enemy` sometimes burst the moment they are shot down: those get a short fall first.
+- the smoke is the game's own, as for Star Wolf: the mod ties it to the wing, and lets go when the ship is gone.
+- "Wings come off" shrinks the bone of that wing to nothing on the ship's animated model, the way the game hides parts of
+  Andross. Only the three-winged fighter is known to have such bones; `RECOMP_EXTRAS_WINGS=all` tries it on every fighter, to find
+  the others in test flights.
+- which enemies are ordinary fighters is a list: by kind for those on rails, the others of the script `wolf` in Fortuna, Bolse and
+  Sector Z, and the enemy side in Katina. With `RECOMP_EXTRAS_LOG=1`, each hit of the player on one of them is written to the log,
+  and each kind that is not in the list, once. Nothing happens while someone on another machine flies too.
 
 The kill cam (`film.h` ties it to the game, `prises.h` places the camera):
 

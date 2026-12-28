@@ -222,8 +222,38 @@ static int retenir(SarCpu *c, uint64_t vm, uint64_t moi, const Valeur *lui, uint
     return 1;
 }
 
-// La fumée d'une aile cassée : celle que le jeu laisse derrière un vaisseau abattu. Il la fait suivre le milieu du vaisseau ; on
-// la lui reprend pour la tenir au bout de l'aile. Lâchée, elle s'éteint d'elle-même après 1,4 s.
+// La fumée que le jeu laisse derrière un vaisseau abattu suit le milieu du vaisseau (transf : la fiche de son transform). Celle-là,
+// mais pas `sauf` : on la lui reprend. Rend 1 si elle est à nous (*k) ; *n : combien le jeu en a. (Aussi pour vrille.h.)
+static int fumee_prendre(SarCpu *c, uint64_t vm, uint64_t transf, uint64_t sauf, Cle *k, int *n) {
+    uint64_t f[32];
+    *n = requete(c, vm, TYPE_TRAINEE, NOM_TRAINEE, 0, f, 32);
+    for (int j = 0; j < *n; j++) {
+        if (!bonne(f[j]) || f[j] == sauf) continue;
+        const Cle x = {f[j], lire_i(f[j] + 0x40), -1};
+        const uint64_t o = objet_de(x.rec, x.gen);
+        if (!est_type(o, TYPE_TRAINEE) || lire_o(o + 0x50) != 0x12 || lire64(o + 0x40) != transf) continue;
+        const Valeur lui = valeur_composant(x), personne = valeur_cible(NULL);
+        ecrire(c, vm, &lui, P_SUIT, &personne);
+        *k = x;
+        return 1;
+    }
+    return 0;
+}
+// Et on la tient à cet endroit du vaisseau, donné dans ses axes. Rend 0 si elle n'est plus là. Lâchée, elle s'éteint d'elle-même
+// après 1,4 s.
+static int fumee_tenir(SarCpu *c, uint64_t vm, uint64_t entite, Cle k, V3 ou) {
+    const uint64_t o = objet_de(k.rec, k.gen);
+    Valeur place;
+    V3 p;
+    float t;
+    if (!o) return 0;
+    if (!lien(c, vm, o, 0x58, &place) || !placer(c, vm, entite, ou, &p, &t)) return 1;
+    const Valeur la = valeur(6, &p, sizeof p), elle = valeur_composant(k);
+    ecrire(c, vm, &place, P_POSITION, &la);
+    ecrire_f(c, vm, &elle, P_MINUTERIE, 0);
+    return 1;
+}
+// La fumée d'une aile cassée : celle-là, demandée au jeu pour ce vaisseau, et tenue au bout de l'aile.
 static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse *b) {
     uint64_t transf = 0;
     if (!g_fumee_sure || !objet_lie(c, vm, moi, 0xf8, &transf)) return;
@@ -237,41 +267,29 @@ static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse 
             b->fumee[i].etat = FUMEE_CHERCHEE, b->fumee[i].essais = 0, b->fumee[i].fois++;
         }
         if (b->fumee[i].etat == FUMEE_CHERCHEE) {   // une requête ne la voit parfois qu'à l'étape suivante
-            uint64_t f[32];
-            const int n = requete(c, vm, TYPE_TRAINEE, NOM_TRAINEE, 0, f, 32);
-            for (int j = 0; j < n && b->fumee[i].etat == FUMEE_CHERCHEE; j++) {
-                if (!bonne(f[j]) || f[j] == b->fumee[!i].cle.rec) continue;
-                const Cle k = {f[j], lire_i(f[j] + 0x40), -1};
-                const uint64_t o = objet_de(k.rec, k.gen);
-                if (!est_type(o, TYPE_TRAINEE) || lire_o(o + 0x50) != 0x12 || lire64(o + 0x40) != transf) continue;
-                const Valeur lui = valeur_composant(k), personne = valeur_cible(NULL);
-                ecrire(c, vm, &lui, P_SUIT, &personne);
-                b->fumee[i].cle = k, b->fumee[i].etat = FUMEE_TENUE;
+            int n;
+            if (fumee_prendre(c, vm, transf, b->fumee[!i].cle.rec, &b->fumee[i].cle, &n)) {
+                b->fumee[i].etat = FUMEE_TENUE;
                 if (g_trace) api->log("breakable parts: smoke on wing %d after %d steps", i, b->fumee[i].essais);
-            }
-            if (b->fumee[i].etat == FUMEE_CHERCHEE && ++b->fumee[i].essais > 40) {
+            } else if (++b->fumee[i].essais > 40) {
                 b->fumee[i].etat = FUMEE_PERDUE;
                 if (g_trace) api->log("breakable parts: no smoke found for wing %d, %d trails in the game", i, n);
             }
         }
-        if (b->fumee[i].etat == FUMEE_TENUE) {
-            const uint64_t o = objet_de(b->fumee[i].cle.rec, b->fumee[i].cle.gen);
-            Valeur place;
-            V3 p;
-            float t;
-            if (!o) {   // éteinte sans nous, par exemple l'option ôtée un moment : une autre, mais pas sans fin
-                b->fumee[i].etat = b->fumee[i].fois < 8 ? FUMEE_DEMANDEE : FUMEE_PERDUE, b->fumee[i].cle = (Cle){0};
-                if (g_trace) api->log("breakable parts: the smoke of wing %d is gone", i);
-                continue;
-            }
-            if (!lien(c, vm, o, 0x58, &place) || !placer(c, vm, entite, v3(10, kCote[i] * 56, 0), &p, &t)) continue;
-            const Valeur la = valeur(6, &p, sizeof p), elle = valeur_composant(b->fumee[i].cle);
-            ecrire(c, vm, &place, P_POSITION, &la);
-            ecrire_f(c, vm, &elle, P_MINUTERIE, 0);
+        if (b->fumee[i].etat == FUMEE_TENUE && !fumee_tenir(c, vm, entite, b->fumee[i].cle, v3(10, kCote[i] * 56, 0))) {
+            // éteinte sans nous, par exemple l'option ôtée un moment : une autre, mais pas sans fin
+            b->fumee[i].etat = b->fumee[i].fois < 8 ? FUMEE_DEMANDEE : FUMEE_PERDUE, b->fumee[i].cle = (Cle){0};
+            if (g_trace) api->log("breakable parts: the smoke of wing %d is gone", i);
         }
     }
 }
 
+// Une aile cède : le bruit, et la manette. (Aussi pour vrille.h.)
+static void craquer(void) {
+    sonner(SON_CASSE);
+    const float force[] = {0, 0.5f, 0.8f, 1.0f}, f = force[reglage(R_SECOUSSE)];
+    if (hud && f > 0) hud->rumble(0.9f * f, 0.45f * f, 190);
+}
 // Un tir du joueur vient de lui prendre `perte` points de vie : pour quelle partie ?
 static void compter(SarCpu *c, uint64_t vm, const Valeur *lui, Blesse *b, int tir, int perte, int reste, uint64_t ns) {
     Vise s;
@@ -286,9 +304,7 @@ static void compter(SarCpu *c, uint64_t vm, const Valeur *lui, Blesse *b, int ti
             if (b->coups[i] >= coups_qu_il_faut()) {
                 quoi = i ? "right wing, broken" : "left wing, broken";
                 b->cassees |= 1 << i, b->quand[i] = ns, b->fumee[i].etat = FUMEE_DEMANDEE;
-                sonner(SON_CASSE);
-                const float force[] = {0, 0.5f, 0.8f, 1.0f}, f = force[reglage(R_SECOUSSE)];
-                if (hud && f > 0) hud->rumble(0.9f * f, 0.45f * f, 190);
+                craquer();
             }
         } else if (casse_montree()) {
             const int plus_ = perte * (borne((float)reglage(R_MOTEUR), 100, 400) - 100) / 100 + 0.5f, laisse_ = reste - plus_ < 1 ? 1 : reste - plus_;

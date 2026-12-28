@@ -6,6 +6,7 @@
 //   - courbe du stick gauche ;
 //   - verrouillage d'une cible ou d'une partie d'un boss, que le vaisseau et les tirs suivent (combat.h, cibles.h, visee.h) ;
 //   - ralenti ; parfois, un film de l'ennemi abattu au ralenti (film.h, prises.h) ;
+//   - parties à casser : les ailes et les réacteurs de Star Wolf (casse.h) ; un chasseur touché à l'aile part en vrille (vrille.h) ;
 //   - vue intérieure de l'Arwing : ses écrans montrent de vraies valeurs, un viseur montre la cible (cockpit.h, tableau.h) ;
 //   - icônes des boutons d'après la manette : PlayStation, Xbox ou Switch (icones.h) ;
 //   - chronomètre de mission, cinématiques sans bandes noires, menu des développeurs.
@@ -23,6 +24,7 @@
 // RECOMP_EXTRAS_FILM=n : ce que le film laisse de côté (essais ; voir SANS_ARRET et la suite, dans film.h).
 // RECOMP_EXTRAS_PLAYER=1 : le stick gauche est poussé vers la cible verrouillée, comme par un joueur (essais sans personne).
 // RECOMP_EXTRAS_DELAY=ms : le retard de l'image sur le jeu, pour poser les marques (essais ; 16 sinon).
+// RECOMP_EXTRAS_WINGS=all : l'aile perdue est cachée sur tout chasseur qui a un modèle animé près de lui (essais ; voir vrille.h).
 #include "icones.h"
 #include "plugin/sar_hud.h"
 #include "plugin/sar_ui.h"
@@ -51,6 +53,7 @@ enum {
     R_RALENTI, R_BOUTON_RALENTI, R_VITESSE, R_DUREE, R_RECHARGE,       // ralenti
     R_COCKPIT, R_HAUSSE, R_EPURE, R_VISEUR, R_INTERIEUR,               // vue intérieure
     R_CASSE, R_AILE, R_MOTEUR, R_VIRAGE,                               // parties à casser
+    R_VRILLE, R_VRILLE_AILE, R_VRILLE_OS,                              // vrille : un chasseur touché à l'aile
     R_FILM, R_FILM_STYLE, R_FILM_LONG, R_FILM_FLOU,                    // film d'un ennemi abattu
     R_NB
 };
@@ -75,6 +78,8 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_INTERIEUR] = {"cockpit_interior", 0, 1},
     [R_CASSE] = {"breakable_parts", 0, 2},     [R_AILE] = {"wing_hits", 3, 8},
     [R_MOTEUR] = {"engine_damage", 150, 400},  [R_VIRAGE] = {"wing_turn_loss", 40, 80},
+    [R_VRILLE] = {"fighter_spinouts", 0, 2},   [R_VRILLE_AILE] = {"fighter_wing_size", 50, 90},
+    [R_VRILLE_OS] = {"fighter_wings_off", 0, 1},
     [R_FILM] = {"kill_cam", 0, 3},             [R_FILM_STYLE] = {"kill_cam_style", 0, 2},
     [R_FILM_LONG] = {"kill_cam_length", 1, 2}, [R_FILM_FLOU] = {"kill_cam_blur", 1, 1},
 };
@@ -286,7 +291,8 @@ enum {
     F_LOUP, F_FUMEE,                                                             // casse : gestionnaire remplacé, fonction d'un script appelée
     F_VUE, F_PROJECTION,                                                         // film : fonctions du moteur appelées
     F_PROJECTILE, F_TOURNER,                                                     // film : gestionnaire remplacé, fonction du moteur appelée (facultatif)
-    F_CMD_DEBUT, F_CMD_OEIL, F_CMD_NET, F_CMD_ELAN, F_CMD_FIN, F_NB              // film : les effets sur l'image (facultatif)
+    F_CMD_DEBUT, F_CMD_OEIL, F_CMD_NET, F_CMD_ELAN, F_CMD_FIN,                   // film : les effets sur l'image (facultatif)
+    F_IMPACT_MOTIF, F_IMPACT_BASE, F_OS, F_NB                                    // vrille : gestionnaires remplacés, fonction du moteur appelée (facultatif)
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -342,10 +348,14 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_CMD_NET] = {0xb4d4a90, {0xd503237f, 0xd10303ff, 0xfd0033ea, 0x6d06a3e9}},   // draw.postprocessing_dof
     [F_CMD_ELAN] = {0xb4d2440, {0xd503237f, 0xd102c3ff, 0x6d052beb, 0x6d0623e9}},  // draw.postprocessing_radial_blur
     [F_CMD_FIN] = {0xb4bddd0, {0xb40006a1, 0xd503237f, 0xa9be7bfd, 0xa9014ff4}},   // draw.cmdlist_end
+    [F_IMPACT_MOTIF] = {0x56eab70, {0xd503237f, 0xd10703ff, 0x6d1433ed, 0x6d152beb}},   // enemy_small_patterned, « apply_projectile_damage »
+    [F_IMPACT_BASE] = {0x53dd290, {0xd503237f, 0xd10503ff, 0x6d0c33ed, 0x6d0d2beb}},    // enemy_base, le même : wolf, kt_enemy, et d'autres
+    [F_OS] = {0xb4a08b0, {0xd503237f, 0xfc170fec, 0x6d012beb, 0x6d0223e9}},        // animation.set_bone_transform
 };
 // Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
 enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE, P_VISIBLE, P_PIVOT, P_A_PIVOT, P_NIVEAU, P_OEIL, P_OEIL_Q,
-       P_VIE, P_ETAT, P_TEMPS1, P_FIGURE, P_FAISCEAU, P_VIRAGE, P_SUIT, P_MINUTERIE, P_POSITION, P_INTOUCHABLE, P_RETICULE_VU };
+       P_VIE, P_ETAT, P_TEMPS1, P_FIGURE, P_FAISCEAU, P_VIRAGE, P_SUIT, P_MINUTERIE, P_POSITION, P_INTOUCHABLE, P_RETICULE_VU,
+       P_TEMPS0, P_CHUTE, P_SENS_CHUTE };
 static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_ENNEMIS] = {0xc0520d7, 0x20340d},      // enemies_killed (entier)
     [P_VAISSEAU] = {0xc1e665e, 0x240680b},    // vehicle_state (composant)
@@ -377,6 +387,10 @@ static const struct { uint32_t nom, cle; } kProprietes[] = {
     // de l'état du vaisseau du joueur, le temps d'un film (film.h) ; et P_CAMERA, écrite aussi :
     [P_INTOUCHABLE] = {0xc121516, 0x609d2b},  // invincibility (booléen, +0xd5)
     [P_RETICULE_VU] = {0xc121516, 0x60a02e},  // target_reticle_visible (booléen, +0xd8)
+    // d'un chasseur abattu (vrille.h) ; et P_VIE :
+    [P_TEMPS0] = {0xc121516, 0x22f04e},       // time0 (entier, +0x328 : ce que sa chute dure encore)
+    [P_CHUTE] = {0xc121516, 0x23245b},        // wrk3 (entier, +0x35c : 0 ou 1 il tombe en roulant, 2 ou 3 en culbutant)
+    [P_SENS_CHUTE] = {0xc121516, 0x236c6d},   // fail_rotate_clockwise (entier, +0x3a4 : -1 au hasard, 0 d'un côté, autre chose de l'autre)
 };
 enum { VARIABLE_VITESSE = 0xc1a6953, TYPE_ENNEMI = 0xc1bb2d2 };   // « sim.speed_factor », « enemy_base.vscript »
 static uint64_t g_main;
@@ -558,6 +572,7 @@ static void sur_souris(SarCpu *c) {
 #include "cockpit.h"
 #include "casse.h"
 #include "film.h"
+#include "vrille.h"
 
 // Par-dessus l'image du jeu, pour chaque image présentée : le ralenti, la cible, et le marqueur sur le réticule.
 static void dessiner(const SarHudCanvas *c, void *user) {
@@ -1199,6 +1214,18 @@ static void options_casse(const SarUiBuilder *b) {
     curseur(b, R_VIRAGE, "Turning lost with a wing", "Star Wolf only. How much slower a ship turns with one wing broken; with both, twice over. 0: no change.", 0, 80, 5, "%.0f %%");
     curseur(b, R_MOTEUR, "Engine damage", "Star Wolf only. What a shot does while the engines are picked. At 100, the same as anywhere else.", 100, 400, 25, "%.0f %%");
     b->disabled(b, 0);
+    // vrille : « Any wing hit » se passe du verrou
+    static const char *const vrilles[] = {"Off", "Picked wing", "Any wing hit"};
+    choix(b, R_VRILLE, "Fighter spin-outs", "Your shot on an ordinary fighter's wing shoots it down at once: it rolls toward the lost wing, trailing smoke, then explodes. "
+          "Picked wing: only the wing you picked while locked on (needs Show the parts). Any wing hit: every laser that lands on a wing.", vrilles);
+    if (reglage(R_VRILLE) == 1 && !reglage(R_VERROU)) b->text(b, SAR_UI_TONE_WARN, "Target lock is off, above: there is no wing to pick. Turn it on, or pick Any wing hit here.");
+    else if (reglage(R_VRILLE) == 1 && !reglage(R_CASSE)) b->text(b, SAR_UI_TONE_WARN, "Show the parts is off, above: there is no wing to pick. Turn it on, or pick Any wing hit here.");
+    if (jeu && reglage(R_VRILLE) && !g_vrille_sure) b->text(b, SAR_UI_TONE_WARN, "Fighter spin-outs are not available: something in this version of the game is not where it should be. The log says what.");
+    b->disabled(b, !reglage(R_VRILLE));
+    curseur(b, R_VRILLE_AILE, "Wing size", "How much of a fighter counts as wing. Larger: more spin-outs.", 20, 90, 5, "%.0f %%");
+    bascule(b, R_VRILLE_OS, "Wings come off", "The wing that was hit disappears, on the fighters built for it (so far the three-winged fighter seen in Corneria).");
+    if (jeu && reglage(R_VRILLE) && reglage(R_VRILLE_OS) && g_vrille_sure && !g_vrille_os_sure) b->text(b, SAR_UI_TONE_WARN, "Wings can't come off: something in this version of the game is not where it should be. The log says what.");
+    b->disabled(b, 0);
 }
 
 static void options_film(const SarUiBuilder *b) {
@@ -1355,7 +1382,15 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     for (int f = F_MODELES; f <= F_SANS_LUMIERE_CORPS; f++) modeles = modeles && intacte(f);
     g_modeles_surs = modeles && a->override_address(fonction(F_LAMPES), sur_lampes) && a->override_address(fonction(F_CORPS), sur_corps) && a->override_address(fonction(F_MODELES), sur_modeles);
     g_loup_sur = visee && intacte(F_LOUP) && a->override_address(fonction(F_LOUP), sur_loup);
-    g_fumee_sure = g_loup_sur && intacte(F_FUMEE) && texte_intact(NOM_TRAINEE, "enemy_smoke_trail.vscript");
+    const int trainee = visee && texte_intact(NOM_TRAINEE, "enemy_smoke_trail.vscript");   // la fumée du jeu : casse, vrille
+    g_fumee_sure = g_loup_sur && intacte(F_FUMEE) && trainee;
+    // vrille : sans la fumée ou l'aile cachée, le reste marche encore
+    const char *ailes = a->cfg_get("RECOMP_EXTRAS_WINGS");
+    g_vrille_toutes = ailes && !strcmp(ailes, "all");
+    g_vrille_sure = visee && intacte(F_IMPACT_MOTIF) && intacte(F_IMPACT_BASE) && a->override_address(fonction(F_IMPACT_MOTIF), sur_impact) &&
+                    a->override_address(fonction(F_IMPACT_BASE), sur_impact);
+    g_vrille_fumee = g_vrille_sure && trainee;
+    g_vrille_os_sure = g_vrille_sure && intacte(F_OS) && texte_intact(NOM_ANIMATION, "enemy_animation_controller.vscript");
     // le film : sans le tir ou les effets, il marche encore
     const char *sans_film = a->cfg_get("RECOMP_EXTRAS_FILM");
     g_film_sans = sans_film && *sans_film ? atoi(sans_film) : 0;
@@ -1365,14 +1400,14 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     for (int f = F_CMD_DEBUT; f <= F_CMD_FIN; f++) g_film_flou_sur = g_film_flou_sur && intacte(f);
     g_film_tir_sur = g_film_sur && intacte(F_TOURNER) && intacte(F_PROJECTILE) && a->override_address(fonction(F_PROJECTILE), sur_projectile);
     a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s, button icons %d, targeting %d, "
-           "slow motion %d (effects %d), cockpit models %d camera %d panels %d, breakable parts %d (smoke %d), kill cam %d (shots %d, blur %d)", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
-           g_ralenti_sur, effets, g_modeles_surs, camera, g_panneaux_surs, g_loup_sur, g_fumee_sure, g_film_sur, g_film_tir_sur, g_film_flou_sur);
+           "slow motion %d (effects %d), cockpit models %d camera %d panels %d, breakable parts %d (smoke %d), kill cam %d (shots %d, blur %d), fighter spin-outs %d (smoke %d, wings off %d%s)", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
+           g_ralenti_sur, effets, g_modeles_surs, camera, g_panneaux_surs, g_loup_sur, g_fumee_sure, g_film_sur, g_film_tir_sur, g_film_flou_sur, g_vrille_sure, g_vrille_fumee, g_vrille_os_sure, g_vrille_toutes ? ", tried on every fighter" : "");
     if (g_trace)
         a->log("settings: lock %d with button %d, steering help %d, bending %d, range %d, parts %d; slow motion %d with button %d, speed %d, length %d, refill %d; rapid fire %d; "
                "cockpit screens %d, height %d, clean %d, targeting %d, interior %d, without %d; breakable parts %d, wing hits %d, engine damage %d, turning lost %d; "
-               "kill cam %d, style %d, length %d, blur %d, without %d; picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
+               "kill cam %d, style %d, length %d, blur %d, without %d; fighter spin-outs %d, wing size %d, wings off %d; picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
                reglage(R_BOUTON_RALENTI), reglage(R_VITESSE), reglage(R_DUREE), reglage(R_RECHARGE), reglage(R_TIR), reglage(R_COCKPIT), reglage(R_HAUSSE), reglage(R_EPURE),
-               reglage(R_VISEUR), reglage(R_INTERIEUR), g_sans, reglage(R_CASSE), reglage(R_AILE), reglage(R_MOTEUR), reglage(R_VIRAGE), reglage(R_FILM), reglage(R_FILM_STYLE), reglage(R_FILM_LONG), reglage(R_FILM_FLOU), g_film_sans, (int)(g_retard_image / 1000000));
+               reglage(R_VISEUR), reglage(R_INTERIEUR), g_sans, reglage(R_CASSE), reglage(R_AILE), reglage(R_MOTEUR), reglage(R_VIRAGE), reglage(R_FILM), reglage(R_FILM_STYLE), reglage(R_FILM_LONG), reglage(R_FILM_FLOU), g_film_sans, reglage(R_VRILLE), reglage(R_VRILLE_AILE), reglage(R_VRILLE_OS), (int)(g_retard_image / 1000000));
     return 0;
 }
 
