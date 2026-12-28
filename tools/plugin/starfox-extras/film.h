@@ -211,14 +211,20 @@ static int film_lieu(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t fiche, Lieu 
 // L'œil du joueur, pour que les effets ne touchent que son image (celui de l'effet du jeu qui suit la même caméra)
 static int film_masque(SarCpu *c, uint64_t vm, const Lieu *l) {
     uint64_t f[8], cam = 0;
-    const int n = requete(c, vm, TYPE_FLOU, NOM_FLOU, 0, f, 8);
-    if (!objet_lie(c, vm, l->vaisseau, 0x130, &cam)) return 0;
+    const int n = requete(c, vm, TYPE_FLOU, NOM_FLOU, 0, f, 8), lie = objet_lie(c, vm, l->vaisseau, 0x130, &cam) != 0;
+    int seul = 0, autres = 0;
     for (int i = 0; i < n; i++) {
         const uint64_t o = bonne(f[i]) ? objet_de(f[i], lire_i(f[i] + 0x40)) : 0;
         uint64_t sienne = 0;
-        if (o && objet_lie(c, vm, o, 0xa0, &sienne) && sienne == cam) return lire_i(o + 0x3c);
+        const int a = o && objet_lie(c, vm, o, 0xa0, &sienne), masque = o ? lire_i(o + 0x3c) : 0;
+        if (g_trace)
+            api->log("kill cam: blur effect %d of %d: object %d, its camera %d %llx, the ship's %d %llx, mask %x, priority %d, enabled %d", i + 1, n, o != 0, a, (unsigned long long)sienne, lie,
+                     (unsigned long long)cam, (unsigned)masque, o ? lire_i(o + 0x38) : 0, o ? lire_o(o + 0x4c) & 1 : 0);
+        if (a && lie && sienne == cam && masque) return masque;
+        if (masque) seul = masque, autres++;
     }
-    return 0;
+    if (g_trace && !n) api->log("kill cam: no blur effect of the game's found");
+    return autres == 1 ? seul : 0;   // un seul joueur : s'il n'y en a qu'un, c'est le sien
 }
 static void film_jauges(SarCpu *c, uint64_t vm, int montrees) {   // toutes celles du jeu, comme son menu de pause les cache
     uint64_t f[4];
