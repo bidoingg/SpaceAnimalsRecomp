@@ -139,8 +139,10 @@ static int film_tirage(Cle k, int vaut) {
     return oui;
 }
 
-// Un laser du joueur vient de partir de `de` vers l'ennemi verrouillé, bien orienté : l'abattra-t-il ? Ceux qui sont en route comptent
-// d'abord ; les deux traits d'une même salve, une fois. Toujours sur le fil du vaisseau du joueur.
+// Un laser du joueur vient de partir de `de` vers l'ennemi verrouillé, bien orienté : l'abattra-t-il ? Oui s'il y suffit à lui seul. Ceux
+// qui sont en route ne comptent pas : dans le jeu, la moitié manquent une cible qui vire à 5000 de là, et le film suivait alors un tir
+// que l'ennemi encaissait. S'ils l'abattent avant lui, le film le voit et coupe vers l'épave. Les deux traits d'une même salve, une
+// fois. Toujours sur le fil du vaisseau du joueur.
 static void film_tir(const Vise *s, V3 de) {
     static struct { Cle cle; int degats; uint32_t parti, arrive; V3 de; } vols[24];
     static unsigned n;
@@ -151,20 +153,21 @@ static void film_tir(const Vise *s, V3 de) {
     const uint64_t o = objet_de(s->v.cle.rec, s->v.cle.gen), fiche = atomic_load(&g_etat_joueur), etat = bonne(fiche) ? objet_de(fiche, lire_i(fiche + 0x40)) : 0;
     if (!vaut || !o || !etat || lire_i(o + 0x3c) != 2) return;
     const int degats = lire_i(etat + 0x64) >= 2 ? 15 : 10;
-    int reste = lire_i(o + 0x348);
+    const int vie = lire_i(o + 0x348);
+    int route = 0;
     for (int i = 0; i < 24; i++) {
         if (!vols[i].cle.rec || !meme_ennemi(vols[i].cle, s->v.cle)) continue;
         if (vols[i].parti == g_etape && norme(moins(vols[i].de, de)) < 250) return;
-        if ((int32_t)(vols[i].arrive - g_etape) > 0) reste -= vols[i].degats;
+        if ((int32_t)(vols[i].arrive - g_etape) > 0) route += vols[i].degats;
     }
     const float d = norme(moins(s->v.p, de)), etapes = etapes_du_tir(d, s->v.rayon);
     const unsigned j = n++ % 24;
     vols[j].cle = s->v.cle, vols[j].degats = degats, vols[j].parti = g_etape, vols[j].arrive = g_etape + (uint32_t)ceilf(etapes) + 1, vols[j].de = de;
-    if (reste <= 0 || reste > degats) return;
+    if (vie <= 0 || vie > degats) return;
     if (vaut == 2 && (lire_i(o + 0x5c) == 10 || lire_i(o + 0x4bc) > 0)) return;   // en tonneau, ou sous son bouclier : rien ne le touche
     if (etapes < 3 || !film_assez(vaut)) return;                                   // de trop près, il n'y a rien à suivre : la fin seule
     const int oui = film_tirage(s->v.cle, vaut);
-    if (g_trace) api->log("kill cam: this shot should be the last: life %d, damage %d, %.0f away, %.1f steps%s", reste, degats, d, etapes, oui ? "" : "; not this time");
+    if (g_trace) api->log("kill cam: this shot should be the last: life %d, damage %d (%d more on the way), %.0f away, %.1f steps%s", vie, degats, route, d, etapes, oui ? "" : "; not this time");
     if (!oui) return;
     prendre();
     g_film_demande.ns = maintenant_ns(), g_film_demande.cle = entier_de(s->v.cle), g_film_demande.de = de, g_film_demande.ou = s->v.p, g_film_demande.etapes = etapes;

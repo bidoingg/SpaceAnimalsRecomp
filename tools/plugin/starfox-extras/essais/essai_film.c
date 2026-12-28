@@ -776,6 +776,27 @@ static void essai_survit(void) {
     passer(3000, kTenu);
     RENDU();
 }
+// Un ennemi qui encaisse trois tirs, sous le tir rapide : pas de film tant qu'un tir n'y suffit pas à lui seul, même si ceux qui sont
+// en route l'abattraient avec lui (dans le jeu ils manquent souvent, et le film suivait un tir que l'ennemi encaissait). Puis le film.
+static void essai_en_route(void) {
+    scene_film(0);
+    regler(R_FILM_STYLE, 1);
+    Bete *b = chasseur(v3(5200, 0, 100), v3(200, 0, 0), 0, 30);
+    passer(300, kTenu), au_ralenti();
+    g_tire = 1;
+    int avant = 0;   // des étapes de film quand il lui restait plus qu'un tir
+    for (int n = 0; !b->mort && n < 3000; n++) {
+        const int vie = EC(b->o + 0x348, int32_t);
+        passer(1, kTire);
+        if (phase() == FILM_APPROCHE && vie > 10 && EC(b->o + 0x348, int32_t) > 10) avant++;
+    }
+    VOIR(b->mort, "il finit par tomber");
+    VOIR(!avant, "pas de film tant qu'un seul tir ne l'abat pas : %d étapes", avant);
+    g_tire = 0;
+    passer(4000, kTenu);
+    VOIR(!phase(), "et tout film est fini");
+    RENDU();
+}
 // Un mur entre les places et l'ennemi : une autre place, ou pas de film ; un mur qui arrive : il se finit
 static void essai_murs(void) {
     int vus = 0, bouches = 0;
@@ -968,7 +989,7 @@ int main(int n, char **v) {
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_film_sur && g_film_tir_sur && g_film_flou_sur, "chargé : %d %d %d", g_film_sur, g_film_tir_sur, g_film_flou_sur);
     const int partie = n > 2 ? atoi(v[2]) : 0;   // 0 : tout ; de 1 à 4 : un quart, pour les lancer ensemble
     srand(20 + (unsigned)partie);
-    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_ecrans(), essai_details(), essai_survit(), essai_maillages();
+    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_ecrans(), essai_details(), essai_survit(), essai_en_route(), essai_maillages();
     if (!partie || partie == 2) essai_boutons(), essai_brefs(), essai_souris_film(), essai_interrompu(), essai_murs(), essai_bruit_film(20);
     if (!partie || partie == 3) essai_choix(), essai_croise(), essai_au_sol(), essai_bruit_film(20);
     if (!partie || partie == 4) essai_bruit_film(40);
