@@ -69,7 +69,7 @@ typedef struct {
 static Film g_film;          // sous g_mx ; écrit par film_etape seulement
 static struct { V3 p; float recul; uint32_t etape, n; } g_film_vu;              // sous g_mx : d'où l'on a filmé en dernier, à quelle distance ; combien de fois
 static struct { Cle cle; float ecart; } g_film_trait;                          // sous g_mx : le tir que l'on suit
-static struct { uint64_t ns; Cle cle; V3 de, ou; float etapes; } g_film_demande;   // sous g_mx : un tir qui va abattre vient de partir
+static struct { uint64_t ns; Cle cle; V3 de, ou; float etapes; int devance; } g_film_demande;   // sous g_mx : un tir qui va abattre vient de partir ; devancé : d'autres sont en route devant lui
 static struct { Cle cle; int vaut; } g_film_vise;                               // sous g_mx : l'ennemi verrouillé vaut un film
 static atomic_int g_film_pret;              // à la dernière étape, un film pouvait commencer
 static atomic_int g_film_f;                 // la vitesse demandée, en millièmes ; 0 : pas de film
@@ -141,9 +141,11 @@ static int film_tirage(Cle k, int vaut) {
 
 // Un laser du joueur vient de partir de `de` vers l'ennemi verrouillé, bien orienté : l'abattra-t-il ? Oui s'il y suffit à lui seul. Ceux
 // qui sont en route ne comptent pas : dans le jeu, la moitié manquent une cible qui vire à 5000 de là, et le film suivait alors un tir
-// que l'ennemi encaissait. S'ils l'abattent avant lui, le film le voit et coupe vers l'épave. Les deux traits d'une même salve, une
-// fois. Toujours sur le fil du vaisseau du joueur.
-static void film_tir(const Vise *s, V3 de) {
+// que l'ennemi encaissait. Mais s'il y en a, l'un d'eux l'abattra peut-être avant lui : la caméra attend alors près de l'ennemi, au
+// lieu de suivre un tir pour le quitter aussitôt. À bout de portée, rien n'est sûr non plus : le trait s'éteint d'un pas à l'autre
+// (dans le jeu, un pas avant l'ennemi), et celui-ci ne vole pas droit ; l'épave se filmera si elle vient. Les deux traits d'une même
+// salve, une fois. Toujours sur le fil du vaisseau du joueur. portee : celle de ses lasers, là où il est.
+static void film_tir(const Vise *s, V3 de, float portee) {
     static struct { Cle cle; int degats; uint32_t parti, arrive; V3 de; } vols[24];
     static unsigned n;
     if (!atomic_load(&g_film_pret)) return;
@@ -166,11 +168,17 @@ static void film_tir(const Vise *s, V3 de) {
     if (vie <= 0 || vie > degats) return;
     if (vaut == 2 && (lire_i(o + 0x5c) == 10 || lire_i(o + 0x4bc) > 0)) return;   // en tonneau, ou sous son bouclier : rien ne le touche
     if (etapes < 3 || !film_assez(vaut)) return;                                   // de trop près, il n'y a rien à suivre : la fin seule
+    const float atteint = norme(moins(interception(de, s->v.p, s->v.v, LASER_VITESSE, LASER_BOITE), de)) - s->v.rayon;
+    const float sur = portee - PAS_LASER - fmaxf(PAS_LASER, 0.25f * norme(s->v.v) * ETAPE * etapes);
+    if (!(atteint <= sur)) {
+        if (g_trace) api->log("kill cam: this shot could be the last, but from too far to be sure: %.0f to fly, sure up to %.0f of %.0f", atteint, sur, portee);
+        return;
+    }
     const int oui = film_tirage(s->v.cle, vaut);
     if (g_trace) api->log("kill cam: this shot should be the last: life %d, damage %d (%d more on the way), %.0f away, %.1f steps%s", vie, degats, route, d, etapes, oui ? "" : "; not this time");
     if (!oui) return;
     prendre();
-    g_film_demande.ns = maintenant_ns(), g_film_demande.cle = entier_de(s->v.cle), g_film_demande.de = de, g_film_demande.ou = s->v.p, g_film_demande.etapes = etapes;
+    g_film_demande.ns = maintenant_ns(), g_film_demande.cle = entier_de(s->v.cle), g_film_demande.de = de, g_film_demande.ou = s->v.p, g_film_demande.etapes = etapes, g_film_demande.devance = route > 0;
     rendre();
 }
 
@@ -223,7 +231,7 @@ static int film_masque(SarCpu *c, uint64_t vm, const Lieu *l) {
         if (g_trace)
             api->log("kill cam: blur effect %d of %d: object %d, its camera %d %llx, the ship's %d %llx, mask %x, priority %d, enabled %d", i + 1, n, o != 0, a, (unsigned long long)sienne, lie,
                      (unsigned long long)cam, (unsigned)masque, o ? lire_i(o + 0x38) : 0, o ? lire_o(o + 0x4c) & 1 : 0);
-        if (a && lie && sienne == cam && masque) return masque;
+        if (a && lie && sienne == cam) return masque;
         if (masque) seul = masque, autres++;
     }
     if (g_trace && !n) api->log("kill cam: no blur effect of the game's found");
@@ -480,6 +488,7 @@ static int film_commencer(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, uint64
     const char *quoi = NULL;
     prendre();
     const uint64_t quand = g_film_demande.ns;
+    const int devance = g_film_demande.devance;
     g.cle = g_film_demande.cle, g.prise.depart = g_film_demande.de, g.cible = g_film_demande.ou, g.etapes = g_film_demande.etapes;
     g_film_demande.ns = 0;
     rendre();
@@ -493,10 +502,10 @@ static int film_commencer(SarCpu *c, uint64_t vm, Film *f, const Lieu *l, uint64
         g.hauteur = isfinite(lire_f(o + 0xa0)) ? borne(lire_f(o + 0xa0), -300, 300) : 0;
         if (position(c, vm, entite_de(g.cle.rec), &p)) g.cible = p, g.cible.z += g.hauteur;
         g.axe = unitaire(moins(g.cible, g.prise.depart)), g.prise.rayon = film_rayon(c, vm, g.cle.rec, g.cible);
-        const int style = reglage(R_FILM_STYLE), suivre = g.etapes >= 5 && (style == 1 || (style == 0 && film_hasard() % 100 < 60));
+        const int style = reglage(R_FILM_STYLE), suivre = g.etapes >= 5 && !devance && (style == 1 || (style == 0 && film_hasard() % 100 < 60));
         for (int k = 0; k < 2 && !quoi && g.prise.rayon > 0; k++) {   // l'autre genre, si rien ne va dans le premier
             genre = suivre == !k ? PRISE_SUIVRE : PRISE_CIBLE;
-            if (genre == PRISE_SUIVRE && (g.etapes < 5 || style == 2)) continue;
+            if (genre == PRISE_SUIVRE && (g.etapes < 5 || style == 2 || devance)) continue;   // devancé : un autre tir l'abattrait sous ses yeux
             g.duree = (genre == PRISE_SUIVRE ? 1.5f : 0.9f) * film_longueur();
             if (film_placer(c, vm, &y, genre, &g)) quoi = kPrises[genre];
         }

@@ -454,7 +454,7 @@ static void avant_vol(SarCpu *c, uint64_t vm, uint64_t moi, int genre) {
     }
 }
 static int film_fige(SarCpu *c, uint64_t vm, uint64_t moi);   // film.h : un film le tient-il ?
-static void film_tir(const Vise *s, V3 de);
+static void film_tir(const Vise *s, V3 de, float portee);
 static int film_tient(uint64_t ns);
 static float film_apres(uint64_t ns);
 static float film_vitesse(uint64_t ns, float dt, float ecrit, float f, float choisie);
@@ -594,7 +594,7 @@ static void sur_tir(SarCpu *c) {
         if (!refus && genre == T_LASER && w.genre == ARWING) {   // film : sera-ce le dernier ?
             V3 de;
             memcpy(&de, args[1].o, sizeof de);
-            film_tir(&s, de);
+            film_tir(&s, de, portee_laser(&w));
         }
         if (g_trace) {
             V3 p;

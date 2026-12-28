@@ -15,6 +15,7 @@ typedef struct { V3 p; Q4 q; float champ; int32_t id, priorite; int la; } Vue_;
 static Vue_ g_vue, g_vue_avant, g_vue_jeu;     // ce que le moteur a retenu à cette étape, à la précédente ; celle du jeu
 static int g_vues_nous;                       // combien de fois le film a donné la sienne à cette étape
 static int g_cmd, g_flous, g_elans;           // les effets
+static int g_un_flou;                         // comme dans le jeu : un seul effet de flou, que sa caméra ne désigne pas
 static float g_net;
 static int g_jauges = 1, g_evenements;        // les jauges du jeu : montrées ?
 static int g_vols, g_pas;                     // étapes du vaisseau, du jeu
@@ -345,10 +346,13 @@ static void scene_film(int dedans) {
     refer(g_vaisseau_o + 0x130, g_cam_o), refer((uint8_t *)(uintptr_t)EC(g_cam_o + 0x30, uint64_t) + 0x48, g_lentille_o);
     EC(g_lentille_o + 0x44, float) = 45, g_lentille_o[0x60] = 1, EC(g_lentille_o + 0x3c, int32_t) = 7, EC(g_lentille_o + 0x40, int32_t) = 3, EC(g_lentille_o + 0x54, float) = 9000;
     g_jauges_o = composant(nouvelle_entite(v3(0, 0, 0)), type_de(TYPE_JAUGES, "hud_root_controller", 0, NULL));
-    uint8_t *autre = composant(nouvelle_entite(v3(0, 0, 0)), type_de(TYPE_FLOU, "arwing_custom_radial_blur", 0, NULL));   // celui d'un autre joueur
-    EC(autre + 0x3c, int32_t) = 0x20, refer(autre + 0xa0, autre);
+    if (!g_un_flou) {
+        uint8_t *autre = composant(nouvelle_entite(v3(0, 0, 0)), type_de(TYPE_FLOU, "arwing_custom_radial_blur", 0, NULL));   // celui d'un autre joueur
+        EC(autre + 0x3c, int32_t) = 0x20, refer(autre + 0xa0, autre);
+    }
     g_flou_o = composant(nouvelle_entite(v3(0, 0, 0)), type_de(TYPE_FLOU, "arwing_custom_radial_blur", 0, NULL));
-    EC(g_flou_o + 0x3c, int32_t) = 0x10, refer(g_flou_o + 0xa0, g_cam_o);
+    EC(g_flou_o + 0x3c, int32_t) = 0x10;
+    if (!g_un_flou) refer(g_flou_o + 0xa0, g_cam_o);
     EC(g_etat_o + 0x7c, int32_t) = dedans, EC(g_etat_o + 0xa8, float) = EC(g_etat_o + 0xac, float) = 255, g_etat_o[0xd8] = 1;
     atomic_store(&g_film_fini, 0), atomic_store(&g_film_ns, 0), atomic_store(&g_autre_ms, 0);
     regler(R_VERROU, 1), regler(R_SUIVI, 0), regler(R_RALENTI, 1), regler(R_DUREE, 5), regler(R_FILM, 3), regler(R_FLECHIR, 20);
@@ -777,25 +781,78 @@ static void essai_survit(void) {
     RENDU();
 }
 // Un ennemi qui encaisse trois tirs, sous le tir rapide : pas de film tant qu'un tir n'y suffit pas à lui seul, même si ceux qui sont
-// en route l'abattraient avec lui (dans le jeu ils manquent souvent, et le film suivait un tir que l'ennemi encaissait). Puis le film.
+// en route l'abattraient avec lui (dans le jeu ils manquent souvent, et le film suivait un tir que l'ennemi encaissait). Puis le film,
+// dès le tir qui suffit ; mais d'autres le devancent : la caméra attend près de l'ennemi, elle ne suit pas un tir pour le quitter aussitôt.
 static void essai_en_route(void) {
     scene_film(0);
     regler(R_FILM_STYLE, 1);
-    Bete *b = chasseur(v3(5200, 0, 100), v3(200, 0, 0), 0, 30);
+    Bete *b = chasseur(v3(3600, 0, 100), v3(100, 0, 0), 0, 30);
     passer(300, kTenu), au_ralenti();
     g_tire = 1;
-    int avant = 0;   // des étapes de film quand il lui restait plus qu'un tir
+    int avant = 0, apres = 0, suivi = 0;   // des étapes de film : quand il lui restait plus qu'un tir, ensuite, et à la suite d'un tir
     for (int n = 0; !b->mort && n < 3000; n++) {
         const int vie = EC(b->o + 0x348, int32_t);
         passer(1, kTire);
-        if (phase() == FILM_APPROCHE && vie > 10 && EC(b->o + 0x348, int32_t) > 10) avant++;
+        if (phase() != FILM_APPROCHE) continue;
+        if (vie > 10 && EC(b->o + 0x348, int32_t) > 10) avant++;
+        else apres++;
+        suivi += film().prise.genre == PRISE_SUIVRE;
     }
     VOIR(b->mort, "il finit par tomber");
     VOIR(!avant, "pas de film tant qu'un seul tir ne l'abat pas : %d étapes", avant);
+    VOIR(apres > 0, "puis le film, dès le tir qui suffit : %d étapes", apres);
+    VOIR(!suivi, "d'autres tirs le devancent : la caméra attend près de l'ennemi, %d étapes à la suite d'un tir", suivi);
     g_tire = 0;
+    passer(60, kTenu);
+    VOIR(phase() == FILM_IMPACT && film().prise.genre == PRISE_CIBLE, "et l'y voit tomber : phase %d, genre %d", phase(), film().prise.genre);
     passer(4000, kTenu);
     VOIR(!phase(), "et tout film est fini");
     RENDU();
+}
+// Dans le jeu, l'effet de flou est seul et sa caméra ne le désigne pas : c'est le sien quand même, le fond est flou. À deux sans
+// lien (lequel ?), pas de flou, et le film a lieu quand même.
+static void essai_un_flou(void) {
+    for (int k = 0; k < 2; k++) {
+        g_un_flou = 1;
+        scene_film(0);
+        g_un_flou = 0;
+        if (k) {
+            uint8_t *autre = composant(nouvelle_entite(v3(0, 0, 0)), type_de(TYPE_FLOU, "arwing_custom_radial_blur", 0, NULL));
+            EC(autre + 0x3c, int32_t) = 0x20;
+        }
+        Bete *b = chasseur(v3(3500, 0, 100), v3(0, 0, 0), 0, 10);
+        passer(300, kTenu), au_ralenti();
+        abattre(b, 1);
+        int film_ = 0;
+        for (int t = 0; t < 1500; t++) passer(1, kTenu), film_ += !!phase();
+        VOIR(film_ > 50, "le film a lieu : %d étapes", film_);
+        VOIR(k ? !g_flous : g_flous > 5, "%s : %d", k ? "deux effets sans lien : pas de flou" : "un seul effet, sans lien : le fond est flou", g_flous);
+        passer(5000, kTenu);
+        RENDU();
+    }
+}
+// À bout de portée, un tir n'est pas sûr (dans le jeu, à 6100 en zone ouverte, il s'est éteint un pas avant l'ennemi et la caméra
+// l'attendait) : pas de film avant que l'ennemi tombe. De plus près, la caméra suit le tir comme avant.
+static void essai_bout_de_portee(void) {
+    for (int k = 0; k < 2; k++) {
+        scene_film(0);
+        regler(R_FILM_STYLE, 1);
+        Bete *b = chasseur(v3(k ? 4000 : 4900, 0, 100), v3(k ? 60 : 1200, 0, 0), 0, 10);   // de loin, il file aussi vite que le vaisseau : l'écart reste
+        passer(300, kTenu), au_ralenti();
+        g_tire = 1;
+        int approche = 0, suivi = 0, epave = 0;
+        const int tirs = g_salves;
+        const float loin = norme(moins(g_pose[b->ent].p, g_pose[g_ent_vaisseau].p));
+        for (int n = 0; !b->mort && n < 6000; n++) passer(1, kTire), approche += phase() == FILM_APPROCHE, suivi += phase() == FILM_APPROCHE && film().prise.genre == PRISE_SUIVRE;
+        g_tire = 0;
+        VOIR(g_salves > tirs && b->mort, "il tire, de %.0f, et l'abat", loin);
+        VOIR(k ? loin < 4000 && suivi > 300 : loin > 4700 && loin < 5100 && !approche, "%s : de %.0f, %d ms d'approche, %d à la suite du tir", k ? "de plus près, le tir est suivi" : "à bout de portée, pas de film qui attend", loin, approche, suivi);
+        for (int t = 0; t < 600; t++) passer(1, kTenu), epave += phase() == FILM_IMPACT && film().prise.genre == (k ? PRISE_SUIVRE : PRISE_EPAVE);
+        VOIR(epave > 200, "%s : %d ms", k ? "et l'impact, de la même prise" : "l'épave se filme quand elle vient", epave);
+        passer(5000, kTenu);
+        VOIR(!phase(), "et tout film est fini");
+        RENDU();
+    }
 }
 // Un mur entre les places et l'ennemi : une autre place, ou pas de film ; un mur qui arrive : il se finit
 static void essai_murs(void) {
@@ -989,7 +1046,7 @@ int main(int n, char **v) {
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_film_sur && g_film_tir_sur && g_film_flou_sur, "chargé : %d %d %d", g_film_sur, g_film_tir_sur, g_film_flou_sur);
     const int partie = n > 2 ? atoi(v[2]) : 0;   // 0 : tout ; de 1 à 4 : un quart, pour les lancer ensemble
     srand(20 + (unsigned)partie);
-    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_ecrans(), essai_details(), essai_survit(), essai_en_route(), essai_maillages();
+    if (!partie || partie == 1) essai_versions(), essai_sans(), essai_suivre_tir(), essai_epave(), essai_dedans(), essai_ecrans(), essai_details(), essai_survit(), essai_en_route(), essai_bout_de_portee(), essai_un_flou(), essai_maillages();
     if (!partie || partie == 2) essai_boutons(), essai_brefs(), essai_souris_film(), essai_interrompu(), essai_murs(), essai_bruit_film(20);
     if (!partie || partie == 3) essai_choix(), essai_croise(), essai_au_sol(), essai_bruit_film(20);
     if (!partie || partie == 4) essai_bruit_film(40);
