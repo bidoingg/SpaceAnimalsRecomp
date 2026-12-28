@@ -117,11 +117,11 @@ static int est_le_coeur(uint64_t o, int x, int partie) {
     }
 }
 
-enum { MARQUE_AILE, MARQUE_MOTEURS, MARQUE_POINT };
+enum { MARQUE_AILE, MARQUE_MOTEURS, MARQUE_POINT, MARQUE_LAME };   // vrille : MARQUE_LAME, l'aile d'un chasseur ordinaire
 typedef struct {
     uint8_t genre, rouge, choisie, vue;   // vue : à dessiner
     uint64_t cassee;   // depuis quand (ns) : un éclat, puis plus rien
-    Suite s[3];        // l'aile : à la coque, puis ses deux bouts ; les réacteurs : deux ; un point : un seul
+    Suite s[3];        // l'aile : à la coque, puis ses deux bouts ; les réacteurs : deux ; un point : un seul ; une lame : à la coque, puis son bout
 } Marque;
 #define MARQUES_MAX (PARTIES_MAX + 4)
 typedef struct { uint64_t ns, depuis; uint32_t qui; int n; Marque m[MARQUES_MAX]; } Marques;
@@ -140,6 +140,7 @@ static int montrer_point(SarCpu *c, uint64_t vm, const Coque *k, V3 ou, float ta
     suite_ajouter(s, ns, &x);
     return dedans;
 }
+static int vrille_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, uint64_t o, const Candidat *k, int n, uint32_t qui, uint64_t ns, Marque *m);   // vrille.h
 // À chaque étape où une cible est verrouillée, une fois qu'elle est choisie. k, n : ce que recenser() a trouvé.
 static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, int seul, const Candidat *k, int n, uint64_t ns) {
     static Marques m;
@@ -186,6 +187,7 @@ static void casse_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *
             suite_ajouter(&q->s[0], ns, &e);
         }
     }
+    if (montree && !m.n) m.n = vrille_montrer(c, vm, vaisseau, a, v, o, k, n, qui, ns, m.m);   // vrille : les ailes d'un chasseur ordinaire
     if (g_trace && !avant && m.n) api->log("breakable parts: %d shown on %.40s, player %d, part %d picked", m.n, nom_type(lire64(o)), lire_i(o + 0x344), v->cle.partie);
     if (!avant) m.depuis = ns;
     m.ns = ns, m.qui = qui;
@@ -404,9 +406,9 @@ static void casse_dessiner(const SarHudCanvas *c, Toile *t, const Vise *s, uint6
     const float u = c->scale, W = c->width, H = c->height, monte = borne((float)(int64_t)(ns - m.depuis) * 1e-6f / 160, 0, 1);
     const float bat = 0.5f + 0.5f * sinf((float)(ns / 1000000u % 1000u) * 0.0062831853f);   // un battement par seconde
     float cx = 0, cy = 0, zoom = 1;   // le milieu du vaisseau, d'où ses marques s'écartent quand il est loin
-    if (m.n >= 2 && m.m[0].genre == MARQUE_AILE) {
+    if (m.n >= 2 && (m.m[0].genre == MARQUE_AILE || m.m[0].genre == MARQUE_LAME)) {   // vrille : d'un bout d'aile à l'autre, 128 ou 92
         const Endroit g = suite_lire(&m.m[0].s[0], ns), d = suite_lire(&m.m[1].s[0], ns);
-        cx = 0.5f * (g.x + d.x), cy = 0.5f * (g.y + d.y), zoom = borne(LARGEUR_MIN * u / fmaxf(128 * g.r * H / 5, 1), 1, 6);
+        cx = 0.5f * (g.x + d.x), cy = 0.5f * (g.y + d.y), zoom = borne(LARGEUR_MIN * u / fmaxf((m.m[0].genre == MARQUE_AILE ? 128 : 92) * g.r * H / 5, 1), 1, 6);
     }
     for (int i = 0; i < m.n; i++) {
         const Marque *x = &m.m[i];
@@ -414,19 +416,19 @@ static void casse_dessiner(const SarHudCanvas *c, Toile *t, const Vise *s, uint6
         const uint32_t ton = x->rouge ? 0x3A30FFu : 0x32D2FFu;
         const float fort = monte * (x->choisie ? 0.72f + 0.20f * bat : 0.42f);
         Endroit e[3];
-        const int combien = x->genre == MARQUE_AILE ? 3 : x->genre == MARQUE_MOTEURS ? 2 : 1;
+        const int combien = x->genre == MARQUE_AILE ? 3 : x->genre == MARQUE_POINT ? 1 : 2;   // vrille : une lame en a deux aussi
         int dedans = 1;
         for (int j = 0; j < combien; j++) {
             e[j] = suite_lire(&x->s[j], ns), dedans &= e[j].dedans;
             if (zoom > 1) e[j].x = cx + (e[j].x - cx) * zoom, e[j].y = cy + (e[j].y - cy) * zoom, e[j].r *= zoom;
         }
         if (!dedans) continue;
-        if (x->genre == MARQUE_AILE) {
+        if (x->genre == MARQUE_AILE || x->genre == MARQUE_LAME) {   // vrille
             const float k = x->cassee ? (float)(int64_t)(ns - x->cassee) / (float)ECLAT : 0;
             if (k >= 1 || k < 0) continue;
             const float l0 = fmaxf(e[0].r * H * 2, 5 * u) * (1 + 1.5f * k), l1 = l0 * 0.38f;
             const uint32_t col = x->cassee ? couleur(melange(0xFFFFFFu, 0x2A6CFFu, borne(k * 2, 0, 1)), 1 - k) : couleur(ton, fort);
-            for (int j = 1; j < 3; j++) {
+            for (int j = 1; j < combien; j++) {
                 lame_entre(t, e[0].x * W, e[0].y * H, e[j].x * W, e[j].y * H, l0 + 3 * u, l1 + 3 * u, couleur(0, 0.30f * (x->cassee ? 1 - k : monte)));
                 lame_entre(t, e[0].x * W, e[0].y * H, e[j].x * W, e[j].y * H, l0, l1, col);
             }

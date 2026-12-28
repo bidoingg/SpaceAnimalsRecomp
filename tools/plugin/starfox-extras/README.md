@@ -101,7 +101,8 @@ The target lock (`cibles.h` finds the enemies and their parts, `visee.h` is the 
 - asteroids and door latches are only picked when the player presses right on one and no enemy is near.
 - the lasers go straight in this game, so the mod turns them as they leave, never by more than the option allows. Charged
   shots and bombs know how to home: they get the target itself.
-- ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship.
+- ordinary fighters have no part of their own to hurt (a wing takes the same damage as the rest): the lock takes the whole ship,
+  unless "Fighter spin-outs" is on (see below).
 
 The parts that break (`casse.h`):
 
@@ -125,6 +126,10 @@ Fighter spin-outs (`vrille.h`):
   the ship's own axes: from a certain distance to its right or left (the wing size option) it is a wing. Only the player's lasers
   count there, since a charged shot or a bomb bursts all around. A wing picked with the target lock counts whatever the shot and
   wherever it lands.
+- to pick a wing, the lock offers two zones on a fighter it already holds, 32 units to the left and right of its middle, when
+  the option is on and under the same conditions as the parts of Star Wolf's ships ("Show the parts", in slow motion if it says
+  so, and never while the mod locks by itself). Each wing is marked in red, from 14 to 46 units from the middle: one size for
+  all fighters, whatever their model. A picked wing has no life gauge, and stays picked when slow motion ends.
 - on a wing, the mod lowers the ship's life to what that shot takes: never higher than it was, and the damage stays the game's.
   So the game itself shoots the ship down at its next step, with its own fall, explosion, score and mission count.
 - a ship that goes down rolls or tumbles, as the game draws it. The mod asks for the roll, toward the wing that was hit. Which of

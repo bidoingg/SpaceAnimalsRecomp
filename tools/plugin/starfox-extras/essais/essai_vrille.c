@@ -1,9 +1,10 @@
 // essai_vrille.c : les chasseurs touchés à l'aile, contre le faux jeu d'essai_jeu.c et de faux chasseurs des trois scripts : quel coup
-// devient le dernier, de quel côté ils tombent, la règle du roulis apprise du jeu, la fumée tenue à l'aile, l'aile cachée.
+// devient le dernier, de quel côté ils tombent, la règle du roulis apprise du jeu, la fumée tenue à l'aile, l'aile cachée ; et les
+// deux ailes que le joueur choisit, verrou tenu, avec leurs marques.
 // Les faux chasseurs suivent ce que l'on a lu des scripts (le coup noté par apply_projectile_damage, compté à l'étape suivante ; la
 // chute) : ils ne prouvent pas que les vrais font de même.
 //   gcc -std=c11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-function -fsanitize=address,undefined -I ../../../../recomp/runtime -o essai_vrille essai_vrille.c -lm
-//   ASAN_OPTIONS=detect_leaks=0 ./essai_vrille
+//   ASAN_OPTIONS=detect_leaks=0 ./essai_vrille [dossier où écrire des images de l'écran, en .ppm]
 #define main essai_jeu_main
 #include "essai_jeu.c"
 #undef main
@@ -31,6 +32,8 @@ static int g_jeu_tire;                              // le jeu tire le sens du ro
 static int g_fumee_motif, g_retard_fumee;           // un chasseur sur rails fume aussi ; étapes avant qu'une requête ne voie une fumée
 static uint8_t *g_trainees[64];                     // les fumées du jeu
 static int g_ntrainees;
+static const Mains kTenu = {.boutons = B(SAR_PAD_ZL)};
+static Mains g_mains;                               // ce que le joueur tient pendant les étapes : rien, ou le bouton du verrou
 
 // Le journal du mod, gardé pour y compter des lignes
 #define LIGNES 2048
@@ -57,6 +60,7 @@ static void ciel(int carte) {   // un niveau neuf, sur cette carte
     remettre();
     VOIR(!atomic_load(&g_vrilles_n), "un autre niveau : il ne reste aucun chasseur d'avant (%d)", atomic_load(&g_vrilles_n));
     g_nchasseurs = g_ntrainees = g_njournal = 0;
+    g_mains = kRien;
     memset(&g_os, 0, sizeof g_os);
     g_sort.chute = 2, g_sort.reste = 300, g_sort.sens = 0;
     g_convention = 1, g_roulis_en = g_espace = g_protege = g_jeu_tire = g_fumee_motif = g_retard_fumee = 0;
@@ -193,11 +197,11 @@ static void etape_chasseur(Chasseur *h) {
     EC(g_vm + 0x18, uint64_t) = adr(h->o);
     original_etape(&c);
 }
-static void etapes(int n) {   // n étapes des ennemis ; le vaisseau du joueur en fait deux pendant ce temps
+static void etapes(int n) {   // n étapes des ennemis ; le vaisseau du joueur en fait deux pendant ce temps, au ralenti aussi
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < g_nchasseurs; j++) etape_chasseur(&g_chasseurs[j]);
         etape_fumees();
-        passer(33, kRien);
+        passer((int)(33.4f / EC(g_appli + 0x148c, float)), g_mains);
     }
 }
 
@@ -460,7 +464,7 @@ static void essai_as(void) {
 }
 
 // « Picked wing » : l'aile choisie par le joueur, verrou tenu, quel que soit le tir et où qu'il touche. Le verrou est publié ici à
-// la main, comme le fait le réticule.
+// la main, comme le fait le réticule ; plus bas, essai_zones_choix() le prend pour de bon, d'un coup de stick.
 static void choisir(const Chasseur *h, int partie, int seul, uint64_t ns) {
     Vise s;
     LIRE(s, g_vise);
@@ -505,12 +509,370 @@ static void essai_choisie(void) {
         VOIR(CH(h, MODE) == 3 && penche(h) == cas[i].veut && CH(k, VIE) == 24 && CH(k, SENS) == -1, "cas %d : il tombe de ce côté, l'autre n'a rien", (int)i);
     }
 }
-// À FAIRE avec le point 6 du brief (les zones d'aile des chasseurs dans recenser(), cibles.h) : ci-dessus le verrou est publié à la
-// main, parce que sans ces zones casse_verrou() rend au vaisseau entier tout verrou tenu sur l'aile d'un chasseur. Quand elles y
-// seront, ajouter ici l'essai qui les choisit pour de bon, comme essai_ailes() dans essai_casse.c : le ralenti, un coup de stick à
-// droite, verrou().cle.partie == ZONE + 1 sur un chasseur de la liste (et pas sur un autre, ni l'option éteinte), le tir, la chute de
-// ce côté ; puis leurs marques.
-static void essai_zones_a_faire(void) {}
+
+// ----------------------------------------------------------------------------------------------- les ailes que l'on choisit
+
+// Comme dans essai_casse.c : le ralenti, un coup de stick droit, les marques, et ce qu'elles ajoutent à l'écran
+static void ralentir(void) { passer(60, (Mains){.boutons = B(SAR_PAD_ZL) | B(SAR_PAD_STICK_R)}), passer(300, kTenu); }
+static void coup_de_stick(int sens) { passer(100, (Mains){.boutons = B(SAR_PAD_ZL), .rx = sens * 30000}), passer(80, kTenu); }
+static Marques marques(void) { Marques m; LIRE(m, g_marques); return m; }
+static uint8_t g_ref[HAUT][LARGE][3];
+static void peindre_sans(void) { const int r = reglage(R_CASSE); regler(R_CASSE, 0), peindre("vrille-sans"), regler(R_CASSE, r); memcpy(g_ref, g_pix, sizeof g_ref); }
+static int teinte(const Suite *s, const Suite *t) {   // entre ces deux points : 1 rouge, 2 jaune, 0 rien. Après peindre_sans() puis peindre().
+    const Endroit e = suite_lire(s, g_ns), f = suite_lire(t, g_ns);
+    const int x = (int)((e.x + f.x) / 2 * LARGE), y = (int)((e.y + f.y) / 2 * HAUT);
+    if (!e.dedans || !f.dedans || x < 0 || x >= LARGE || y < 0 || y >= HAUT) return -1;
+    const int r = g_pix[y][x][0] - g_ref[y][x][0], v = g_pix[y][x][1] - g_ref[y][x][1], b = g_pix[y][x][2] - g_ref[y][x][2];
+    return r > 40 ? v - b > 25 ? 2 : 1 : 0;
+}
+// D'un bord à l'autre de ce que les marques ajoutent de rouge à l'écran, en points de l'image
+static int large_du_rouge(void) {
+    int g = LARGE, d = -1;
+    for (int y = 0; y < HAUT; y++)
+        for (int x = 0; x < LARGE; x++)
+            if (g_pix[y][x][0] - g_ref[y][x][0] > 40) g = x < g ? x : g, d = x > d ? x : d;
+    return d - g + 1;
+}
+static void verrouiller(int casse) {   // le verrou tenu ; les parties montrées au ralenti (1) ou toujours (2)
+    regler(R_VERROU, 1), regler(R_RALENTI, 1), regler(R_DUREE, 6), regler(R_CASSE, casse), regler(R_SUIVI, 0), regler(R_PARTIES, 1);
+    g_mains = kTenu;
+}
+// La partie que le verrou tient sur ce vaisseau ; -9 : il est ailleurs, ou nulle part
+static int partie_de(const Chasseur *h) { const Verrou v = verrou(); return v.actif && v.cle.rec == fiche(h->o) ? v.cle.partie : -9; }
+// Un point de ses ailes, à tant de son milieu vers sa droite : dans ses axes, à sa hauteur de visée
+static V3 sur_l_aile(const Chasseur *h, float ecart) {
+    const Pose *e = &g_pose[h->ent];
+    return plus(plus(e->p, q_tourner(e->q, v3(0, ecart * e->s.y, 0))), v3(0, 0, EC(h->o + 0xa0, float)));
+}
+static Blesse blesse(const Chasseur *h) { Blesse b; blesse_lire((Cle){fiche(h->o), EC(fiche(h->o) + 0x40, int32_t), -1}, &b); return b; }
+static int blesse_connu(const Chasseur *h) { Blesse b; return blesse_lire((Cle){fiche(h->o), EC(fiche(h->o) + 0x40, int32_t), -1}, &b); }
+static const Sorte kStarWolf = {CHASSEUR_LOUP, 0, 4, 0, 14};
+
+// Ce vaisseau, seul devant le joueur, verrouillé avec ces réglages : un coup de stick à droite prend-il une de ses ailes ? Et
+// combien de marques porte-t-il ? tenu : le bouton du verrou ; ralenti : demandé avant le coup de stick.
+typedef struct { int aile, marques, genre; float rayon, ecart; } Offre;
+static Offre offre(Sorte s, int mode, int tenu, int casse, int ralenti, int vrille) {
+    Chasseur *h = de_sorte(s);
+    const Mains m = {.boutons = tenu ? B(SAR_PAD_ZL) : 0};
+    regler(R_VERROU, mode), regler(R_RALENTI, 1), regler(R_DUREE, 6), regler(R_CASSE, casse), regler(R_SUIVI, 0), regler(R_VRILLE, vrille);
+    passer(300, m);
+    if (ralenti) passer(60, (Mains){.boutons = m.boutons | B(SAR_PAD_STICK_R)}), passer(300, m);
+    VOIR(partie_de(h) == -1, "verrouillé, et en entier d'abord (%d)", partie_de(h));
+    const Marques avant = marques();
+    passer(100, (Mains){.boutons = m.boutons, .rx = 30000}), passer(80, m);
+    const Verrou v = verrou();
+    VOIR(partie_de(h) == -1 || partie_de(h) == ZONE + 1, "à droite : son aile droite, ou rien (%d)", partie_de(h));
+    VOIR(marques().n == avant.n, "ses marques ne changent pas quand une aile est choisie (%d, %d)", avant.n, marques().n);
+    return (Offre){partie_de(h) >= ZONE, avant.n, avant.n ? avant.m[0].genre : -1, v.rayon, norme(moins(v.p, g_pose[h->ent].p))};
+}
+// Les deux ailes d'un chasseur de la liste se choisissent quand celles d'un vaisseau de Star Wolf se choisissent, si l'option est
+// allumée ; celles de Star Wolf, comme avant, que l'option le soit ou non
+static void essai_zones(void) {
+    static const Sorte listes[] = {{CHASSEUR_MOTIF, 1}, {CHASSEUR_MOTIF, 9}, {CHASSEUR_MOTIF, 55, 3, 1, 14}, {CHASSEUR_LOUP, 0, 30, 0, 14}, {CHASSEUR_LOUP, 0, 99, 0, 18}, {CHASSEUR_KATINA, 0, 0, 0, 16}};
+    static const Sorte autres[] = {
+        {CHASSEUR_MOTIF, 3}, {CHASSEUR_MOTIF, 6}, {CHASSEUR_MOTIF, 8}, {CHASSEUR_MOTIF, 12}, {CHASSEUR_MOTIF, 16}, {CHASSEUR_MOTIF, 77},   // nacelles, hors liste
+        {CHASSEUR_MOTIF, 1, 4}, {CHASSEUR_MOTIF, 9, 7},                                                                                 // un numéro de Star Wolf
+        {CHASSEUR_LOUP, 0, 100, 0, 14}, {CHASSEUR_LOUP, 0, 30, 0, 19}, {CHASSEUR_LOUP, 0, 30, 0, 16}, {CHASSEUR_LOUP, 0, 10, 0, 0},     // un missile ; pas sur une de ses cartes
+        {CHASSEUR_KATINA, 0, 0, 0, 14}, {CHASSEUR_KATINA, 0, 0, 2, 16}};                                                                // pas à Katina ; ni ennemi
+    for (int mode = 1; mode <= 3; mode += 2)       // le bouton tenu, ou le verrou automatique
+        for (int tenu = mode == 1; tenu < 2; tenu++)
+            for (int casse = 0; casse < 3; casse++)
+                for (int ralenti = 0; ralenti < 2; ralenti++) {
+                    const int veut = casse && tenu && (casse == 2 || ralenti);
+                    for (int vrille = 0; vrille < 3; vrille++) {
+                        const Offre loup = offre(kStarWolf, mode, tenu, casse, ralenti, vrille);
+                        VOIR(loup.aile == veut && loup.marques == (veut ? 3 : 0), "Star Wolf, verrou %d tenu %d, parties %d, ralenti %d : %d, %d marques", mode, tenu, casse, ralenti, loup.aile, loup.marques);
+                        VOIR(!veut || (loup.rayon == 34 && loup.genre == MARQUE_AILE && fabsf(loup.ecart - sqrtf(10 * 10 + AILE_Y * AILE_Y)) < 0.1f), "ses ailes à lui, où elles étaient : %f, à %f", loup.rayon, loup.ecart);
+                        for (size_t i = 0; i < sizeof listes / sizeof *listes; i++) {
+                            const Offre o = offre(listes[i], mode, tenu, casse, ralenti, vrille);
+                            const int la = veut && vrille;
+                            VOIR(o.aile == la && o.marques == (la ? 2 : 0), "chasseur %d, verrou %d tenu %d, parties %d, ralenti %d, option %d : %d, %d marques", (int)i, mode, tenu, casse, ralenti, vrille, o.aile, o.marques);
+                            VOIR(!la || (o.rayon == 30 && o.genre == MARQUE_LAME && fabsf(o.ecart - (listes[i].classe == CHASSEUR_MOTIF ? sqrtf(32 * 32 + 1) : 32)) < 0.1f), "son aile : à 32 de son milieu (%f), rayon %f", o.ecart, o.rayon);
+                        }
+                    }
+                }
+    // tout le reste, avec tout d'allumé : rien à choisir, rien de marqué
+    for (size_t i = 0; i < sizeof autres / sizeof *autres; i++)
+        for (int ralenti = 0; ralenti < 2; ralenti++) {
+            const Offre o = offre(autres[i], 1, 1, 2 - ralenti, ralenti, 2);
+            VOIR(!o.aile && !o.marques, "pas un chasseur %d : ni aile à choisir (%d), ni marque (%d)", (int)i, o.aile, o.marques);
+        }
+    // la carte ne se lit pas : un chasseur du script « wolf » n'est pas reconnu ; un chasseur sur rails, si
+    for (int motif_ = 0; motif_ < 2; motif_++) {
+        Chasseur *h = de_sorte(motif_ ? listes[0] : listes[3]);
+        verrouiller(2), g_aide_o[0x490] = 4;
+        passer(300, kTenu), coup_de_stick(1);
+        VOIR(partie_de(h) == (motif_ ? ZONE + 1 : -1) && marques().n == (motif_ ? 2 : 0), "carte illisible, %s : %d", motif_ ? "sur rails" : "wolf", partie_de(h));
+    }
+    // les fonctions du jeu qu'il y faut n'y sont pas : rien à choisir
+    Chasseur *h = de_sorte(listes[0]);
+    verrouiller(2), g_vrille_sure = 0;
+    passer(300, kTenu), coup_de_stick(1);
+    VOIR(partie_de(h) == -1 && !marques().n, "pas sûre : ni aile (%d), ni marque", partie_de(h));
+    g_vrille_sure = 1;
+    // un ami ne se verrouille pas ; à plusieurs, rien ne se verrouille
+    h = de_sorte((Sorte){CHASSEUR_KATINA, 0, 0, 1, 16}), verrouiller(2), passer(300, kTenu), coup_de_stick(1);
+    VOIR(partie_de(h) == -9, "un ami de Katina : pas de verrou");
+    h = de_sorte(listes[0]), verrouiller(2), h->o[0x496] = 1, passer(300, kTenu), coup_de_stick(1);
+    VOIR(partie_de(h) == -9, "un ami sur rails : pas de verrou");
+    h = de_sorte(listes[0]), verrouiller(2), passer(300, kTenu), coup_de_stick(1);
+    VOIR(partie_de(h) == ZONE + 1, "son aile droite");
+    atomic_store(&g_autre_ms, g_ns / 1000000u), passer(100, kTenu);
+    VOIR(partie_de(h) == -9 && !marques().n, "à plusieurs : plus de verrou, ni d'aile");
+    atomic_store(&g_autre_ms, 0);
+    // l'aile choisie le reste quand le ralenti finit, l'autre n'est plus offerte ; l'option ôtée, elle est rendue tout de suite
+    for (int cas = 0; cas < 3; cas++) {
+        h = de_sorte(listes[cas]), verrouiller(1), regler(R_VRILLE, 1);
+        ralentir(), coup_de_stick(-1);
+        VOIR(partie_de(h) == ZONE && marques().n == 2, "au ralenti : son aile gauche (%d)", partie_de(h));
+        passer(60, (Mains){.boutons = B(SAR_PAD_ZL) | B(SAR_PAD_STICK_R)}), passer(400, kTenu);
+        VOIR(partie_de(h) == ZONE && !marques().n && !verrou().perdu, "le ralenti fini : toujours elle (%d), sans marques", partie_de(h));
+        if (cas == 0) {
+            coup_de_stick(1), coup_de_stick(1);
+            VOIR(partie_de(h) == -1, "quittée, hors du ralenti : le vaisseau entier, et l'autre aile ne s'offre pas (%d)", partie_de(h));
+            coup_de_stick(-1);
+            VOIR(partie_de(h) == -1, "ni celle-là de nouveau (%d)", partie_de(h));
+            continue;
+        }
+        regler(cas == 1 ? R_VRILLE : R_CASSE, 0), passer(20, kTenu);
+        VOIR(partie_de(h) == -1 && !verrou().perdu && !marques().n, "l'option ôtée : le verrou revient au vaisseau dans l'étape (%d, perdu %d)", partie_de(h), verrou().perdu);
+        toucher(h, -40, 1, 0, 10);
+        VOIR(CH(h, VIE) == 24 && !retenus(), "et son aile n'est plus choisie pour le tir");
+    }
+    // verrou automatique : l'aile choisie en tenant le bouton est rendue avec lui
+    h = de_sorte(listes[0]), verrouiller(2), regler(R_VERROU, 3), regler(R_VRILLE, 1);
+    passer(300, kRien), coup_de_stick(1);
+    VOIR(partie_de(h) == ZONE + 1, "tenu : son aile droite (%d)", partie_de(h));
+    passer(200, kRien);
+    VOIR(partie_de(h) == -1 && !verrou().perdu && !marques().n, "lâché : le vaisseau entier (%d)", partie_de(h));
+    toucher(h, 40, 1, 0, 10);
+    VOIR(CH(h, VIE) == 24 && !retenus() && dits("no wing picked") == 1, "pris par le mod de lui-même : aucune aile n'est choisie");
+    // de tout près, une aile en plein dans l'axe : le verrou automatique ne la prend pas de lui-même
+    for (int cote = -1; cote <= 1; cote += 2) {
+        g_pose[h->ent].p = v3(200, 32 * (float)cote, 0), passer(400, kRien);
+        VOIR(partie_de(h) == -1, "de tout près, à %d : le vaisseau entier (%d)", 32 * cote, partie_de(h));
+    }
+}
+
+// Le coup de stick prend l'aile de ce côté de l'écran ; le tir qui suit est pour elle, dans les deux modes, où qu'il touche et quel
+// qu'il soit ; abattu, il n'a plus d'aile à choisir, et le verrou passe au suivant
+static void essai_zones_choix(void) {
+    static const Sorte sortes[] = {{CHASSEUR_MOTIF, 1}, {CHASSEUR_LOUP, 0, 30, 0, 14}, {CHASSEUR_KATINA, 0, 0, 0, 16}};
+    static const struct { float ecart; int tir; } coups[] = {{-40, 0}, {0, 0}, {-40, 4}, {500, 7}};   // de l'autre côté, au milieu, d'un tir chargé, d'une bombe loin de lui
+    for (size_t s = 0; s < 3; s++)
+        for (int mode = 1; mode <= 2; mode++)
+            for (int face = 0; face < 2; face++)
+                for (int cote = 0; cote < 2; cote++)
+                    for (size_t t = 0; t < sizeof coups / sizeof *coups; t++) {
+                        Chasseur *h = de_sorte(sortes[s]), *k = chasseur(sortes[s].classe, v3(2600, 900, 0), sortes[s].genre, sortes[s].p_no ? sortes[s].p_no + 1 : 0);
+                        verrouiller(2), regler(R_VRILLE, mode);
+                        if (face) h->pose = g_pose[h->ent].q = (Q4){0, 0, 0, 1};
+                        if (t == 1) g_pose[h->ent].s = v3(2, 2, 2);
+                        g_sort.chute = 2, g_sort.reste = 100, g_sort.sens = cote;   // de lui-même, le jeu le ferait tomber autrement
+                        passer(300, kTenu);
+                        VOIR(partie_de(h) == -1, "le vaisseau entier d'abord (%d)", partie_de(h));
+                        const int sens = (cote == 1) != face ? 1 : -1;   // sa droite est à droite de l'écran s'il va comme le joueur ; à gauche s'il vient de face
+                        coup_de_stick(sens);
+                        VOIR(partie_de(h) == ZONE + cote, "%s, un coup de stick à %s : son aile %s (%d)", face ? "de face" : "de dos", sens > 0 ? "droite" : "gauche", kAiles[cote], partie_de(h));
+                        VOIR(norme(moins(verrou().p, sur_l_aile(h, kCote[cote] * 32))) < 0.1f && verrou().rayon == 30, "visée à 32 de son milieu : à %f", norme(moins(verrou().p, sur_l_aile(h, kCote[cote] * 32))));
+                        VOIR(tirer(F_LASER, unitaire(v3(1, 0.05f, 0))) < 0.3f, "un tir part vers elle");
+                        coup_de_stick(-sens);
+                        VOIR(partie_de(h) == -1, "de l'autre côté : le milieu (%d)", partie_de(h));
+                        coup_de_stick(-sens);
+                        VOIR(partie_de(h) == ZONE + !cote, "encore : l'autre aile (%d)", partie_de(h));
+                        coup_de_stick(sens), coup_de_stick(sens);
+                        VOIR(partie_de(h) == ZONE + cote && rec_vise() == fiche(h->o), "et retour (%d)", partie_de(h));
+                        Vise vu;
+                        LIRE(vu, g_vise);
+                        VOIR(vu.vie < 0, "une aile n'a pas de jauge : %f", vu.vie);
+                        toucher(h, kCote[cote] * coups[t].ecart, 1, coups[t].tir, 10);
+                        VOIR(CH(h, VIE) == 10 && CH(h, SENS) == (cote ? 0 : 1) && retenus() == 1 && vrille_de(h)->cote == cote, "mode %d, coup %d : pour l'aile choisie (vie %d, sens %d)", mode, (int)t, CH(h, VIE), CH(h, SENS));
+                        VOIR(dits("the wing picked: shot down") == 1 && !blesse_connu(h) && !dits("breakable parts: hit"), "dit au journal, et pas compté comme une aile de Star Wolf");
+                        etapes(1);
+                        VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) < 2 && CH(h, TEMPS0) > 0, "abattu de ce coup, et il roulera : wrk3 %d, time0 %d", CH(h, CHUTE), CH(h, TEMPS0));
+                        VOIR(verrou().actif && !zone(verrou().cle) && !marques().n, "abattu : plus d'aile à choisir (%d), plus de marques (%d)", verrou().cle.partie, marques().n);
+                        for (int i = 0; i < 5; i++) {
+                            etapes(1);
+                            VOIR(penche(h) == cote && !zone(verrou().cle), "étape %d : il roule du côté choisi (%f)", i, aile_droite(h));
+                        }
+                        VOIR(partie_de(k) == -1 && !verrou().perdu, "le verrou est passé au suivant, en entier (%d)", partie_de(k));
+                        VOIR(marques().n == 2 && CH(k, VIE) == 24 && CH(k, SENS) == -1, "qui a ses marques à son tour, et rien d'autre");
+                        VOIR(!blesse_connu(h) && !blesse_connu(k) && !dits("breakable parts: hit"), "rien n'en est compté comme à Star Wolf");
+                    }
+    // « Picked wing », sans aile choisie : rien. Pas de verrou ; le vaisseau entier ; l'aile d'un autre ; et « Any wing hit » : là où le tir touche.
+    for (int mode = 1; mode <= 2; mode++)
+        for (int cas = 0; cas < 3; cas++)
+            for (size_t s = 0; s < 3; s++) {
+                Chasseur *h = de_sorte(sortes[s]), *k = chasseur(sortes[s].classe, v3(2500, -400, 0), sortes[s].genre, sortes[s].p_no ? sortes[s].p_no + 1 : 0);
+                verrouiller(2), regler(R_VRILLE, mode);
+                if (cas == 0) g_mains = kRien;
+                passer(300, g_mains);
+                if (cas == 2) coup_de_stick(-1);
+                VOIR(partie_de(h) == (cas == 0 ? -9 : cas == 1 ? -1 : ZONE), "cas %d : le verrou (%d)", cas, partie_de(h));
+                Chasseur *touche = cas == 2 ? k : h;
+                toucher(touche, 40, 1, 0, 10);
+                if (mode == 1) {
+                    VOIR(CH(touche, VIE) == 24 && CH(touche, SENS) == -1 && !retenus() && dits("no wing picked") == 1, "sans aile choisie, cas %d : rien n'est écrit (vie %d)", cas, CH(touche, VIE));
+                    etapes(1);
+                    VOIR(CH(touche, VIE) == 14 && CH(touche, MODE) == 2 && !retenus(), "les dégâts du jeu : %d", CH(touche, VIE));
+                } else {
+                    VOIR(CH(touche, VIE) == 10 && vrille_de(touche) && vrille_de(touche)->cote == 1 && dits("a wing: shot down") == 1, "« Any wing hit », cas %d : là où le tir touche", cas);
+                    etapes(4);
+                    VOIR(CH(touche, MODE) == 3 && penche(touche) == 1, "et il tombe de ce côté");
+                }
+                VOIR(CH(cas == 2 ? h : k, VIE) == 24 && CH(cas == 2 ? h : k, MODE) == 2, "l'autre n'a rien");
+            }
+    // au ralenti, comme on le fera : l'aile choisie, le tir, la chute
+    for (int cote = 0; cote < 2; cote++) {
+        Chasseur *h = de_sorte(sortes[1]);
+        verrouiller(1), regler(R_VRILLE, 1);
+        g_sort.chute = 1, g_sort.reste = 0, g_sort.sens = cote;
+        ralentir(), coup_de_stick(cote ? 1 : -1);
+        VOIR(partie_de(h) == ZONE + cote && EC(g_appli + 0x148c, float) < 0.9f, "au ralenti (%f) : son aile %s", EC(g_appli + 0x148c, float), kAiles[cote]);
+        toucher(h, 0, 1, 0, 30), etapes(1);
+        VOIR(CH(h, MODE) == 3 && CH(h, TEMPS0) == 50 && !zone(verrou().cle) && !marques().n, "abattu : time0 %d, plus d'aile ni de marques", CH(h, TEMPS0));
+        etapes(4);
+        VOIR(!h->eclate && penche(h) == cote, "il tombe de ce côté (%f)", aile_droite(h));
+    }
+}
+
+// Leurs marques : une lame par aile, de 14 à 46 de son milieu, rouge ; celle de l'aile choisie bat
+static void essai_zones_marques(void) {
+    for (int cas = 0; cas < 6; cas++) {   // de dos, de face ; deux fois plus grand ; penché ; les deux autres scripts
+        Chasseur *h = de_sorte(cas == 4 ? (Sorte){CHASSEUR_LOUP, 0, 30, 0, 17} : cas == 5 ? (Sorte){CHASSEUR_KATINA, 0, 0, 0, 16} : (Sorte){CHASSEUR_MOTIF, 9});
+        verrouiller(1), regler(R_VRILLE, 1 + (cas & 1));
+        g_pose[h->ent].p = v3(2500, 150, 60);
+        if (cas == 1) h->pose = g_pose[h->ent].q = (Q4){0, 0, 0, 1};
+        if (cas == 2) g_pose[h->ent].s = v3(2, 2, 2);
+        if (cas == 3) h->pose = g_pose[h->ent].q = q_fois(kMemeSens, (Q4){-sinf(0.3f), 0, 0, cosf(0.3f)});
+        passer(300, kTenu);
+        VOIR(partie_de(h) == -1 && !marques().n, "sans le ralenti : pas de marques (%d)", marques().n);
+        ralentir();
+        Marques m = marques();
+        VOIR(m.n == 2 && partie_de(h) == -1, "au ralenti : %d marques ; le vaisseau entier d'abord (%d)", m.n, partie_de(h));
+        for (int i = 0; i < 2; i++) {
+            VOIR(m.m[i].genre == MARQUE_LAME && m.m[i].rouge && m.m[i].vue && !m.m[i].cassee && !m.m[i].choisie, "aile %d : une lame rouge, qui ne bat pas", i);
+            for (int j = 0; j < 2; j++) {
+                SarCpu c = {{0}};
+                float e[3];
+                const Endroit la = m.m[i].s[j].b;
+                VOIR(projeter(&c, adr(g_vm), sur_l_aile(h, kCote[i] * (j ? 46 : 14)), e) && la.dedans && fabsf(la.x - e[0]) < 1e-4f && fabsf(la.y - e[1]) < 1e-4f,
+                     "cas %d, aile %d, %s : à (%f, %f), attendue à (%f, %f)", cas, i, j ? "son bout" : "à la coque", la.x, la.y, e[0], e[1]);
+                VOIR(la.r > 0 && la.r < 0.01f, "large de 10 du monde, à l'écran : %f", la.r);
+            }
+        }
+        if (cas == 0) VOIR(m.m[0].s[1].b.x < m.m[0].s[0].b.x && m.m[0].s[0].b.x < m.m[1].s[0].b.x && m.m[1].s[0].b.x < m.m[1].s[1].b.x, "vu de derrière : la gauche à gauche, la droite à droite");
+        if (cas == 1) VOIR(m.m[0].s[1].b.x > m.m[0].s[0].b.x && m.m[0].s[0].b.x > m.m[1].s[0].b.x && m.m[1].s[0].b.x > m.m[1].s[1].b.x, "vu de face : sa gauche à droite");
+        if (cas == 3) VOIR(m.m[1].s[1].b.y > m.m[1].s[0].b.y && m.m[0].s[1].b.y < m.m[0].s[0].b.y, "penché à droite : le bout de sa droite plus bas, celui de sa gauche plus haut");
+        peindre_sans();
+        const int sans = g_formes;
+        peindre(cas == 0 ? "vrille-1-ailes" : cas == 1 ? "vrille-2-face" : "vrille-ailes");
+        VOIR(g_formes == sans + 4, "à l'écran : deux lames et leur contour (%d formes, %d sans elles)", g_formes, sans);
+        // de loin, elles s'écartent de son milieu : d'un bout d'aile à l'autre, ce qu'il faut pour les voir (LARGEUR_MIN, pour 1080 de haut)
+        const float veut = LARGEUR_MIN * HAUT / 1080;
+        if (cas != 2 && cas != 3) VOIR(fabsf((float)large_du_rouge() - veut) < 2.5f, "cas %d, de loin : larges de %d à l'écran, attendu %.1f", cas, large_du_rouge(), veut);
+        coup_de_stick(1);
+        m = marques();
+        const int choisie = partie_de(h) - ZONE;
+        VOIR(choisie == (cas != 1) && m.n == 2 && m.m[choisie].choisie && !m.m[!choisie].choisie, "celle de l'aile choisie bat (%d)", choisie);
+        peindre(cas == 0 ? "vrille-3-droite" : "vrille-ailes");
+        VOIR(g_formes > sans, "toujours à l'écran (%d formes, %d sans elles)", g_formes, sans);
+        coup_de_stick(-1);
+        // de près, elles sont juste sur le vaisseau : la couleur, à ces endroits
+        g_pose[h->ent].p = v3(600, 180, 60), passer(100, kTenu);
+        peindre_sans(), peindre(cas == 0 ? "vrille-4-pres" : "vrille-ailes");
+        m = marques();
+        for (int i = 0; i < 2; i++) VOIR(m.n == 2 && teinte(&m.m[i].s[0], &m.m[i].s[1]) == 1, "à l'écran, l'aile %d est rouge : %d", i, teinte(&m.m[i].s[0], &m.m[i].s[1]));
+        // abattu, ou caché : plus de marques
+        if (cas & 1) CH(h, MODE) = 3;
+        else h->o[0xf4] = 0;
+        passer(40, kTenu);
+        VOIR(!marques().n, "%s : plus de marques (%d)", cas & 1 ? "abattu" : "caché", marques().n);
+        peindre("vrille-ailes");
+    }
+}
+
+// Un vaisseau de Star Wolf et un chasseur du même script, côte à côte : à chacun ses ailes. Celles de Star Wolf cassent au
+// troisième coup, comme avant ; celle du chasseur l'abat, et rien de l'un ne compte pour l'autre.
+static void essai_zones_loup(void) {
+    for (int mode = 1; mode <= 2; mode++) {
+        ciel(14);
+        verrouiller(2), regler(R_VRILLE, mode);
+        Chasseur *w = chasseur(CHASSEUR_LOUP, v3(2500, 0, 0), 0, 4), *h = chasseur(CHASSEUR_LOUP, v3(2500, -700, 0), 0, 30);
+        CH(w, VIE) = 100;
+        passer(300, kTenu);
+        Marques m = marques();
+        VOIR(partie_de(w) == -1 && m.n == 3 && m.m[0].genre == MARQUE_AILE && m.m[1].genre == MARQUE_AILE && m.m[2].genre == MARQUE_MOTEURS && !m.m[0].rouge && !m.m[1].rouge && m.m[2].rouge,
+             "Star Wolf : ses ailes en jaune, ses réacteurs en rouge (%d marques)", m.n);
+        peindre_sans();
+        const int sans = g_formes;
+        peindre("vrille-5-star-wolf");
+        VOIR(g_formes == sans + 12, "à l'écran : deux ailes à deux lames et deux réacteurs, avec leur contour (%d formes, %d sans elles)", g_formes, sans);
+        coup_de_stick(1);
+        VOIR(partie_de(w) == ZONE + 1 && verrou().rayon == 34 && verrou().vie == 3 && fabsf(verrou().p.y + AILE_Y) < 0.1f, "son aile droite, à sa place : %f, %d coups", verrou().p.y, verrou().vie);
+        // le chasseur, touché pendant ce temps : son aile n'est pas choisie
+        toucher(h, 0, 1, 0, 1);
+        VOIR(CH(h, VIE) == 24 && CH(h, SENS) == -1 && !retenus(), "l'aile d'un autre : rien pour le chasseur");
+        etapes(1);
+        for (int i = 0; i < 2; i++) toucher(w, -40, 1, 0, 10), etapes(1);
+        VOIR(blesse(w).coups[1] == 2 && !blesse(w).coups[0] && !blesse(w).cassees && verrou().vie == 1, "Star Wolf : deux coups comptés pour son aile droite (%d)", blesse(w).coups[1]);
+        VOIR(CH(w, VIE) == 80 && CH(w, SENS) == -1 && CH(w, MODE) == 2 && !retenus() && dits("fighter spin-outs: hit on") == 1,
+             "et les dégâts du jeu, rien de plus : vie %d ; seul le coup du chasseur est compté parmi les leurs (%d)", CH(w, VIE), dits("fighter spin-outs: hit on"));
+        g_dernier_son = 0;
+        toucher(w, 40, 1, 0, 10), etapes(1);
+        VOIR(blesse(w).cassees == 2 && CH(w, VIE) == 70 && CH(w, MODE) == 2 && g_dernier_son == g_son_visee[SON_CASSE] && !retenus(), "le troisième la casse, sans l'abattre : vie %d", CH(w, VIE));
+        VOIR(partie_de(w) == -1 && !verrou().perdu && dits("breakable parts: hit by shot") == 3, "le verrou revient au vaisseau (%d)", partie_de(w));
+        m = marques();
+        VOIR(m.n == 3 && m.m[0].genre == MARQUE_AILE && !m.m[0].cassee && m.m[1].cassee && m.m[2].genre == MARQUE_MOTEURS, "ses marques : une aile cassée (%d)", m.n);
+        // au chasseur : il est à droite
+        coup_de_stick(1);
+        VOIR(partie_de(h) == -1, "à droite : le chasseur, en entier (%d)", partie_de(h));
+        passer(40, kTenu);
+        m = marques();
+        VOIR(m.n == 2 && m.m[0].genre == MARQUE_LAME && m.m[1].genre == MARQUE_LAME && m.m[0].rouge && m.m[1].rouge, "ses deux ailes, en rouge (%d marques)", m.n);
+        coup_de_stick(1);
+        VOIR(partie_de(h) == ZONE + 1 && verrou().rayon == 30, "son aile droite (%d)", partie_de(h));
+        // Star Wolf, touché pendant ce temps : l'aile du chasseur n'est pas la sienne
+        const Blesse avant = blesse(w);
+        toucher(w, 40, 1, 0, 10), etapes(1);
+        VOIR(blesse(w).coups[0] == avant.coups[0] && blesse(w).coups[1] == avant.coups[1] && blesse(w).cassees == 2 && CH(w, VIE) == 60 && !retenus(), "l'aile d'un chasseur ne compte pas pour Star Wolf (%d, %d)", blesse(w).coups[0], blesse(w).coups[1]);
+        VOIR(dits("not the ship locked by the player") == 1, "dit au journal");
+        // le tir sur le chasseur : il est abattu, et rien n'en est compté comme une aile de Star Wolf
+        g_sort.chute = 1, g_sort.reste = 0, g_sort.sens = 1;
+        toucher(h, -40, 1, 4, 10);
+        VOIR(CH(h, VIE) == 10 && vrille_de(h) && vrille_de(h)->cote == 1 && CH(h, SENS) == 0, "le chasseur : son aile droite (vie %d)", CH(h, VIE));
+        etapes(3);
+        VOIR(CH(h, MODE) == 3 && CH(h, TEMPS0) == 48 && penche(h) == 1, "abattu, il tombe de ce côté : time0 %d", CH(h, TEMPS0));
+        VOIR(!blesse_connu(h) && dits("breakable parts: hit by shot") == 4 && blesse(w).cassees == 2 && CH(w, VIE) == 60 && CH(w, MODE) == 2, "Star Wolf n'en a rien su (%d coups dits)", dits("breakable parts: hit by shot"));
+        etapes(8);
+        m = marques();
+        VOIR(partie_de(w) == -1 && m.n == 3 && m.m[2].genre == MARQUE_MOTEURS, "le verrou revient à Star Wolf, avec ses marques (%d, %d)", partie_de(w), m.n);
+        // au bord de l'image, de face, ses deux ailes intactes : son milieu vient d'en sortir, celui de ses deux ailes y est encore.
+        // Ses marques à lui ne se montrent plus ; celles d'un chasseur ne les remplacent pas.
+        ciel(14);
+        verrouiller(2), regler(R_VRILLE, mode);
+        w = chasseur(CHASSEUR_LOUP, v3(2500, 0, 0), 0, 4);
+        passer(300, kTenu);
+        VOIR(partie_de(w) == -1 && marques().n == 3, "Star Wolf, de nouveau : ses trois marques (%d)", marques().n);
+        const float bord = (2500 + 600 - g_pose[g_ent_vaisseau].p.x) * (21 / 9.0f) * tanf(30 / DEG);   // de l'image du faux jeu, à cette distance
+        w->pose = g_pose[w->ent].q = (Q4){0, 0, 0, 1}, g_pose[w->ent].p = v3(2500, bord + 3, 0);
+        passer(33, kTenu);
+        SarCpu c = {{0}};
+        float e[3];
+        VOIR(!projeter(&c, adr(g_vm), g_pose[w->ent].p, e) && projeter(&c, adr(g_vm), plus(g_pose[w->ent].p, v3(10, 0, 0)), e), "l'un dehors, l'autre dedans");
+        VOIR(partie_de(w) == -1 && !marques().n, "Star Wolf au bord de l'image : aucune marque (%d)", marques().n);
+        // un chasseur dont le milieu sort de l'image : plus de marques non plus ; revenu, il les retrouve
+        ciel(14);
+        verrouiller(2), regler(R_VRILLE, mode);
+        h = chasseur(CHASSEUR_LOUP, v3(2500, 0, 0), 0, 30);
+        passer(300, kTenu);
+        VOIR(partie_de(h) == -1 && marques().n == 2, "le chasseur, de nouveau : ses deux marques (%d)", marques().n);
+        g_pose[h->ent].p = v3(2500, bord + 3, 0), passer(33, kTenu);
+        VOIR(partie_de(h) == -1 && !marques().n, "le chasseur sorti de l'image : aucune marque (%d)", marques().n);
+        g_pose[h->ent].p = v3(2500, bord - 60, 0), passer(33, kTenu);
+        VOIR(partie_de(h) == -1 && marques().n == 2, "revenu : ses deux marques (%d)", marques().n);
+    }
+}
 
 // La règle du roulis : apprise du premier qui tombe quand le jeu tourne dans l'autre sens, et gardée pour les suivants
 static void essai_regle(void) {
@@ -797,6 +1159,7 @@ static void essai_bruit_vrille(void) {
         static const int cartes[] = {0, 14, 16, 17, 18, 19, -1}, genres[] = {0, 1, 4, 5, 9, 10, 11, 15, 54, 55, 2, 43, 3};
         ciel(cartes[rand() % 7]);
         regler(R_VRILLE, rand() % 4 ? 1 + rand() % 2 : 0), regler(R_VRILLE_AILE, rand() % 120), regler(R_VRILLE_OS, rand() & 1), regler(R_VERROU, rand() % 4), regler(R_CASSE, rand() % 3);
+        regler(R_RALENTI, rand() % 3), regler(R_AILE, rand() % 9);
         g_convention = rand() & 1 ? 1 : -1, g_espace = rand() % 4 == 0, g_protege = rand() % 8 == 0, g_jeu_tire = rand() & 1, g_fumee_motif = rand() & 1;
         g_retard_fumee = rand() % 3 ? 0 : rand() % 40, g_vrille_toutes = rand() % 3 == 0;
         if (rand() % 6 == 0) g_aide_o[0x490] = 0;
@@ -829,16 +1192,24 @@ static void essai_bruit_vrille(void) {
             if (rand() % 60 == 0) EC(fiche(h->o) + 0x40, int32_t) += 3;   // sa fiche resert
             if (rand() % 80 == 0) regler(R_VRILLE, rand() % 3);
             g_pause = rand() % 15 == 0;
+            // le verrou pour de bon, des coups de stick, le ralenti : les ailes se choisissent et se marquent au milieu de tout cela
+            g_mains = (Mains){.boutons = (rand() % 4 ? B(SAR_PAD_ZL) : 0) | (rand() % 6 ? 0 : B(SAR_PAD_STICK_R)), .rx = rand() % 4 ? 0 : rand() % 65535 - 32767};
             etapes(1);
             int n = 0;
             for (int i = 0; i < VRILLES; i++) n += g_vrilles[i].vu != 0;
             VOIR(n == retenus() && n <= g_nchasseurs, "la table et son compte : %d, %d", n, retenus());
+            const Verrou v = verrou();
+            const Marques m = marques();
+            VOIR(!v.actif || !zone(v.cle) || v.cle.partie < ZONE + 2, "une zone qui n'est pas une aile : %d", v.cle.partie);
+            VOIR(m.n >= 0 && m.n <= 3, "%d marques sur un vaisseau", m.n);
+            if (k % 40 == 0) peindre("vrille-bruit");
         }
     }
     g_pause = 0, g_vrille_toutes = 0;
 }
 
-int main(void) {
+int main(int n, char **v) {
+    g_dossier = n > 1 ? v[1] : NULL;
     g_suivre = 0;   // comme il est construit pour jouer
     g_mem = mmap(NULL, MAIN_TAILLE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     g_ents = calloc(NB, 0xb8), g_comps = calloc(NB, 0x58), g_liens = calloc(NB, 16), g_moteur = calloc(1, 0x200), g_appli = calloc(1, 0x2000), g_vm = calloc(1, 0x100);
@@ -884,7 +1255,10 @@ int main(void) {
     essai_autres();
     essai_as();
     essai_choisie();
-    essai_zones_a_faire();
+    essai_zones();
+    essai_zones_choix();
+    essai_zones_marques();
+    essai_zones_loup();
     essai_regle();
     essai_fumee();
     essai_os();

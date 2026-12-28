@@ -7,7 +7,9 @@
 // qui s'y prêtent, l'aile ne se voit plus. Les quatre de Star Wolf restent à casse.h ; équipiers, amis et boss ne sont pas des
 // chasseurs.
 //
-// Deux moments, chacun sur le fil qui l'appelle :
+// Trois moments, chacun sur le fil qui l'appelle :
+//   - vrille_zones() et vrille_montrer(), dans viser() (combat.h), par recenser() et casse_montrer() : sur le chasseur verrouillé,
+//     les deux ailes que l'on peut choisir, et leurs marques ;
 //   - sur_impact(), quand un tir touche un ennemi (apply_projectile_damage), parfois plusieurs à la fois : est-ce une aile ?
 //   - vrille_passer(), à chaque étape du vaisseau du joueur, tout en haut de sur_vol() (combat.h), film ou non : ceux qui tombent.
 //
@@ -25,6 +27,9 @@
 #define NOM_ANIMATION 0xc1058f3      // « enemy_animation_controller.vscript »
 #define GENRE_TRIPODE 9              // le seul chasseur dont on sache que le modèle animé a un os par aile
 #define VRILLE_LARGE 150.0f          // plus loin que cela de son milieu, un coup n'est pas sur ce vaisseau
+#define AILE_VISEE 32.0f             // où viser l'aile d'un chasseur quelconque, de son milieu...
+#define AILE_DEBUT 14.0f             // ... et d'où à où va sa marque
+#define AILE_BOUT 46.0f
 #define VRILLES 12
 
 enum { CHASSEUR_MOTIF, CHASSEUR_LOUP, CHASSEUR_KATINA };
@@ -60,7 +65,7 @@ static void vrille_poser(const Vrille *v) {
     rendre();
 }
 
-// ------------------------------------------------------------------------------------------------------------ est-ce une aile ?
+// ------------------------------------------------------------------------------------------------------- un chasseur ordinaire ?
 
 // Un chasseur ordinaire ? genre : chno ; camp : autre que 0, un ami (chpt de kt_enemy ; sur rails, le drapeau que cibles.h lit aussi) ;
 // carte : global_mapno, les numéros de Star Fox 64.
@@ -75,6 +80,18 @@ static int vrille_chasseur(int classe, int genre, int p_no, int camp, int carte)
     for (size_t i = 0; i < sizeof kGenres; i++)
         if (genre == kGenres[i]) return 1;
     return 0;
+}
+// Ce qu'est cet ennemi, lu chez lui. classe : CHASSEUR_..., -1 s'il n'est d'aucun des trois scripts (le reste n'est alors pas lu).
+typedef struct { int classe, genre, p_no, camp, carte; } Signalement;
+static int vrille_classe(uint64_t o) { return est_type(o, TYPE_MOTIF) ? CHASSEUR_MOTIF : est_type(o, TYPE_LOUP) ? CHASSEUR_LOUP : est_type(o, TYPE_KATINA) ? CHASSEUR_KATINA : -1; }
+// Rend 1 pour un chasseur ordinaire.
+static int vrille_reconnaitre(SarCpu *c, uint64_t vm, uint64_t o, Signalement *s) {
+    *s = (Signalement){.classe = vrille_classe(o), .carte = -1};
+    if (s->classe < 0) return 0;
+    const uint64_t aide = objet_lie(c, vm, o, 0x188, NULL);
+    s->genre = lire_i(o + 0x364), s->p_no = lire_i(o + 0x344), s->camp = s->classe == CHASSEUR_MOTIF ? (int)(lire_o(o + 0x496) & 1) : lire_i(o + 0x368);
+    if (aide && lire_o(aide + 0x490) == 1) s->carte = lire_i(aide + 0x480);   // une constante de enemy_helper_singleton
+    return vrille_chasseur(s->classe, s->genre, s->p_no, s->camp, s->carte);
 }
 // (essais) Ceux que le joueur touche et qui n'en sont pas : une ligne par valeur, pour trouver les chasseurs qui manquent à la liste.
 // La plage des p_no du script « wolf » n'est qu'une supposition : ceux-là se disent aussi.
@@ -92,18 +109,61 @@ static void vrille_dire_autre(int classe, int genre, int p_no, int camp, int car
     if (neuf) api->log("fighter spin-outs: not listed: %s chno %d, p_no %d, team %d, map %d", kChasseurs[classe], genre, p_no, camp, carte);
 }
 
+// ------------------------------------------------------------------------------------------------------------ choisir une aile
+
+// Appelée par recenser() pour l'ennemi verrouillé, une fois qu'il est noté en entier (k). Un chasseur ordinaire a deux ailes à
+// choisir d'un coup de stick droit, comme un vaisseau de Star Wolf et quand les siennes se choisissent (casse_zones) : les parties
+// se montrent, ou l'aile est déjà choisie ; pas quand le mod verrouille de lui-même. Elles n'ont pas de vie à montrer : un coup.
+static void vrille_zones(SarCpu *c, uint64_t vm, Releve *r, uint64_t o, uint64_t entite, const Candidat *k, float hauteur) {
+    Signalement qui;
+    if (!reglage(R_VRILLE) || !g_vrille_sure || !reglage(R_CASSE) || (reglage(R_VERROU) == 3 && !atomic_load(&g_verrou_tenu)) || !vrille_reconnaitre(c, vm, o, &qui)) return;
+    const int montree = casse_montree();
+    for (int i = 0; i < 2; i++) {
+        Candidat z = *k;
+        float t;
+        z.cle.partie = z.boite = ZONE + i;
+        if (!montree && !meme_cle(z.cle, r->garde->cle)) continue;
+        z.malus += 0.15f, z.rayon = 30, z.vie = 0;
+        if (!placer(c, vm, entite, v3(0, kCote[i] * AILE_VISEE, 0), &z.p, &t)) continue;
+        z.p.z += hauteur;
+        noter(r, z);
+    }
+}
+
+// Appelée par casse_montrer() quand les parties se montrent et que rien d'autre n'a de marque : celles de ses deux ailes, là où
+// recenser() vient de les donner à choisir (k, n). En rouge : ce coup-là l'abat. Rend leur nombre, 0 ou 2.
+static int vrille_montrer(SarCpu *c, uint64_t vm, uint64_t vaisseau, const Axe *a, const Verrou *v, uint64_t o, const Candidat *k, int n, uint32_t qui, uint64_t ns, Marque *m) {
+    Signalement lui;
+    const Candidat *aile[2] = {NULL, NULL};
+    for (int i = 0; i < n; i++)
+        if (meme_ennemi(k[i].cle, v->cle) && zone(k[i].cle) && k[i].cle.partie < ZONE + 2) aile[k[i].cle.partie - ZONE] = &k[i];
+    if (!aile[0] || !aile[1] || !vrille_reconnaitre(c, vm, o, &lui)) return 0;   // (celles de Star Wolf sont aussi dans la liste)
+    // son milieu, et un pas vers sa droite, dans les axes du monde
+    Coque q = {.p = fois(plus(aile[0]->p, aile[1]->p), 0.5f), .s = v3(1, 1, 1), .q = {0, 0, 0, 1}};
+    const V3 pas = fois(moins(aile[1]->p, aile[0]->p), 0.5f / AILE_VISEE);
+    const Endroit e = montrer(c, vm, vaisseau, &(Verrou){.cle = v->cle, .p = q.p, .rayon = 40}, a);
+    if (!e.dedans) return 0;
+    q.r = e.r / 40;
+    for (int i = 0; i < 2; i++) {
+        m[i].genre = MARQUE_LAME, m[i].rouge = 1, m[i].choisie = v->cle.partie == ZONE + i, m[i].cassee = 0, m[i].vue = 1;
+        for (int j = 0; j < 2; j++) montrer_point(c, vm, &q, fois(pas, kCote[i] * (j ? AILE_BOUT : AILE_DEBUT)), 5, qui, ns, &m[i].s[j]);
+    }
+    return 2;
+}
+
+// ------------------------------------------------------------------------------------------------------------ est-ce une aile ?
+
 // Laquelle des deux valeurs de fail_rotate_clockwise fait descendre cette aile : 0 pour la droite, pour commencer. Ce n'est qu'une
 // supposition, que vrille_mesurer vérifie sur le premier qui tombe.
 static int vrille_sens(int cote) { return (cote == 1) != (atomic_load(&g_vrille_inverse) != 0) ? 0 : 1; }
 
 // Un tir du joueur vient de toucher ce chasseur, et le jeu ne l'a pas encore compté : est-ce une aile, et laquelle ?
-static void vrille_juger(SarCpu *c, uint64_t vm, uint64_t moi, Cle cle, int classe, uint64_t ns) {
-    const int genre = lire_i(moi + 0x364), p_no = lire_i(moi + 0x344), camp = classe == CHASSEUR_MOTIF ? (int)(lire_o(moi + 0x496) & 1) : lire_i(moi + 0x368);
+static void vrille_juger(SarCpu *c, uint64_t vm, uint64_t moi, Cle cle, uint64_t ns) {
+    Signalement qui;
     const int vie = lire_i(moi + 0x348), perte = lire_i(moi + 0x68), tir = lire_i(moi + 0x70);
-    const uint64_t aide = objet_lie(c, vm, moi, 0x188, NULL), entite = entite_de(cle.rec);
-    const int carte = aide && lire_o(aide + 0x490) == 1 ? lire_i(aide + 0x480) : -1;   // une constante de enemy_helper_singleton
-    if (!vrille_chasseur(classe, genre, p_no, camp, carte)) {
-        if (g_trace) vrille_dire_autre(classe, genre, p_no, camp, carte);
+    const uint64_t entite = entite_de(cle.rec);
+    if (!vrille_reconnaitre(c, vm, moi, &qui)) {
+        if (g_trace) vrille_dire_autre(qui.classe, qui.genre, qui.p_no, qui.camp, qui.carte);
         return;
     }
     // L'aile que le joueur a choisie, verrou tenu : c'est elle, quel que soit le tir et où qu'il touche
@@ -123,23 +183,21 @@ static void vrille_juger(SarCpu *c, uint64_t vm, uint64_t moi, Cle cle, int clas
         const Valeur lui = valeur_composant(cle);
         if (vie > perte) ecrire_i(c, vm, &lui, P_VIE, perte);   // son étape fera le reste. Jamais plus de vie qu'il n'en a, ni d'autres dégâts
         ecrire_i(c, vm, &lui, P_SENS_CHUTE, vrille_sens(cote));
-        const Vrille v = {.cle = cle, .vu = ns ? ns : 1, .cote = cote, .classe = classe, .genre = genre};
+        const Vrille v = {.cle = cle, .vu = ns ? ns : 1, .cote = cote, .classe = qui.classe, .genre = qui.genre};
         vrille_poser(&v);
     }
     if (!g_trace) return;
     const char *const quoi = choisie >= 0 ? "the wing picked: shot down" : cote >= 0 ? "a wing: shot down" : reglage(R_VRILLE) == 1 ? "no wing picked" : !isfinite(ecart) ? "its place is unknown"
                              : fabsf(ecart) < limite ? "the body" : !sur_aile ? "too far aside" : "a wing, but not a laser";
-    api->log("fighter spin-outs: hit on %s chno %d, p_no %d, map %d: %.1f to its right (wings from %.1f), side %s, life %d, damage %d, shot %d: %s", kChasseurs[classe], genre, p_no, carte,
-             ecart, limite, cote >= 0 ? kAiles[cote] : "none", vie, perte, tir, quoi);
+    api->log("fighter spin-outs: hit on %s chno %d, p_no %d, map %d: %.1f to its right (wings from %.1f), side %s, life %d, damage %d, shot %d: %s", kChasseurs[qui.classe], qui.genre, qui.p_no,
+             qui.carte, ecart, limite, cote >= 0 ? kAiles[cote] : "none", vie, perte, tir, quoi);
 }
 
 // Un tir vient de toucher un ennemi (apply_projectile_damage ; celui de enemy_base sert à bien d'autres que les chasseurs).
 static void sur_impact(SarCpu *c) {
     uint64_t vm, garde[31];
     const uint64_t moi = instance(c->x[0], &vm), f = moi ? lire64(moi + 8) : 0;
-    const int classe = !moi || !reglage(R_VRILLE) || !g_vrille_sure ? -1 : est_type(moi, TYPE_MOTIF) ? CHASSEUR_MOTIF : est_type(moi, TYPE_LOUP) ? CHASSEUR_LOUP
-                       : est_type(moi, TYPE_KATINA) ? CHASSEUR_KATINA : -1;
-    if (classe < 0 || !bonne(f) || objet_de(f, lire_i(f + 0x40)) != moi) {
+    if (!moi || !reglage(R_VRILLE) || !g_vrille_sure || vrille_classe(moi) < 0 || !bonne(f) || objet_de(f, lire_i(f + 0x40)) != moi) {
         api->call_original(c);
         return;
     }
@@ -150,7 +208,7 @@ static void sur_impact(SarCpu *c) {
     // en vie, sans autre coup en attente, touché par le joueur (comme film_guetter), et pour de bon ; seul : à plusieurs, tout est au jeu
     if (mode != 2 || deja || !lire_i(moi + 0x60) || (de != 1 && de != 105 && de != 111) || lire_i(moi + 0x68) <= 0 || a_plusieurs(ns / 1000000u)) return;
     memcpy(garde, c->x, sizeof garde);
-    vrille_juger(c, vm, moi, (Cle){f, lire_i(f + 0x40), -1}, classe, ns);
+    vrille_juger(c, vm, moi, (Cle){f, lire_i(f + 0x40), -1}, ns);
     memcpy(c->x, garde, sizeof garde);
 }
 
