@@ -18,6 +18,7 @@
 #define TYPE_LOUP 0xc88328b9u      // wolf ; p_no 4 à 7 : l'équipe Star Wolf (les autres : Bill, Katt, des missiles...)
 #define TYPE_TRAINEE 0x2adc600cu   // enemy_smoke_trail
 #define NOM_TRAINEE 0xc1072bb      // « enemy_smoke_trail.vscript »
+#define TRAINEES_MAX 256           // ce que tient la liste des fumées : chaque vaisseau abattu en a une tant qu'il tombe
 #define AILE_Y 36.0f               // où viser une aile : son bout est à 64, mais la boîte de collision s'arrête à 40
 #define ETAT_VIDE 11               // aucun état du script ne porte ce numéro : ce tour-là, il ne décide de rien
 
@@ -225,10 +226,11 @@ static int retenir(SarCpu *c, uint64_t vm, uint64_t moi, const Valeur *lui, uint
 }
 
 // La fumée que le jeu laisse derrière un vaisseau abattu suit le milieu du vaisseau (transf : la fiche de son transform). Celle-là,
-// mais pas `sauf` : on la lui reprend. Rend 1 si elle est à nous (*k) ; *n : combien le jeu en a. (Aussi pour vrille.h.)
+// mais pas `sauf` : on la lui reprend. Rend 1 si elle est à nous (*k) ; *n : combien le jeu en a, TRAINEES_MAX s'il en a plus que la
+// liste n'en tient (celle-là n'y est alors peut-être pas). (Aussi pour vrille.h.)
 static int fumee_prendre(SarCpu *c, uint64_t vm, uint64_t transf, uint64_t sauf, Cle *k, int *n) {
-    uint64_t f[32];
-    *n = requete(c, vm, TYPE_TRAINEE, NOM_TRAINEE, 0, f, 32);
+    uint64_t f[TRAINEES_MAX];
+    *n = requete(c, vm, TYPE_TRAINEE, NOM_TRAINEE, 0, f, TRAINEES_MAX);
     for (int j = 0; j < *n; j++) {
         if (!bonne(f[j]) || f[j] == sauf) continue;
         const Cle x = {f[j], lire_i(f[j] + 0x40), -1};
@@ -275,7 +277,7 @@ static void fumer(SarCpu *c, uint64_t vm, uint64_t moi, uint64_t entite, Blesse 
                 if (g_trace) api->log("breakable parts: smoke on wing %d after %d steps", i, b->fumee[i].essais);
             } else if (++b->fumee[i].essais > 40) {
                 b->fumee[i].etat = FUMEE_PERDUE;
-                if (g_trace) api->log("breakable parts: no smoke found for wing %d, %d trails in the game", i, n);
+                if (g_trace) api->log("breakable parts: no smoke found for wing %d, %d%s trails in the game", i, n, n >= TRAINEES_MAX ? " or more" : "");
             }
         }
         if (b->fumee[i].etat == FUMEE_TENUE && !fumee_tenir(c, vm, entite, b->fumee[i].cle, v3(10, kCote[i] * 56, 0))) {

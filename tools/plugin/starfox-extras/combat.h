@@ -461,14 +461,14 @@ static float film_vitesse(uint64_t ns, float dt, float ecrit, float f, float cho
 static int cockpit_suivi(void);   // cockpit.h : ce que montre la vue intérieure, et où
 static int cockpit_dedans(SarCpu *c, uint64_t vm, uint64_t moi);
 static void cockpit_place(SarCpu *c, uint64_t vm, uint64_t moi, int dedans);
-static void vrille_passer(SarCpu *c, uint64_t vm);   // vrille.h : les chasseurs qui tombent, une aile en moins
+static void vrille_passer(SarCpu *c, uint64_t vm, uint64_t moi);   // vrille.h : les chasseurs qui tombent, une aile en moins
 // Le vaisseau va lire ses commandes, tourner, avancer et tirer (late_tick de chaque véhicule).
 static void sur_vol(SarCpu *c) {
     const int genre = c->pc == fonction(F_VOL_LANDMASTER) ? LANDMASTER : c->pc == fonction(F_VOL_SOUSMARIN) ? BLUE_MARINE : ARWING;
     uint64_t vm, garde[31];
     const uint64_t moi = instance(c->x[0], &vm);
     memcpy(garde, c->x, sizeof garde);
-    if (moi) vrille_passer(c, vm);   // vrille : avant tout, un film ne les arrête pas de tomber
+    if (moi) vrille_passer(c, vm, moi);   // vrille : avant tout, un film ne les arrête pas de tomber
     if (moi && genre == ARWING && film_fige(c, vm, moi)) {   // film : cette étape n'a pas lieu pour lui, et rien n'en bouge
         memcpy(c->x, garde, sizeof garde);
         if (c->x[8]) memset(sar_guest_ptr(c->x[8]), 0, sizeof(Valeur));   // un gestionnaire rend une valeur vide

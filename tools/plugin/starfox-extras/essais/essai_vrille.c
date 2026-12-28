@@ -5,6 +5,7 @@
 // chute) : ils ne prouvent pas que les vrais font de même.
 //   gcc -std=c11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-function -fsanitize=address,undefined -I ../../../../recomp/runtime -o essai_vrille essai_vrille.c -lm
 //   ASAN_OPTIONS=detect_leaks=0 ./essai_vrille [dossier où écrire des images de l'écran, en .ppm]
+#define MODELES_MAX 256   // la liste des modèles animés, coupée bien plus tôt qu'en jeu : le faux jeu n'a pas la place d'en créer 4096
 #define main essai_jeu_main
 #include "essai_jeu.c"
 #undef main
@@ -34,6 +35,8 @@ static uint8_t *g_trainees[64];                     // les fumées du jeu
 static int g_ntrainees;
 static const Mains kTenu = {.boutons = B(SAR_PAD_ZL)};
 static Mains g_mains;                               // ce que le joueur tient pendant les étapes : rien, ou le bouton du verrou
+static uint8_t *g_autres_o[3];                      // d'autres véhicules que celui du joueur, du même script : leur étape passe par sur_vol aussi
+static int g_escorte, g_nautres;                    // combien chaque niveau en reçoit ; combien celui-ci en a
 
 // Le journal du mod, gardé pour y compter des lignes
 #define LIGNES 2048
@@ -57,6 +60,7 @@ static struct { int n; Valeur a[7]; } g_os;   // les appels à animation.set_bon
 static const char *f_cfg_ailes(const char *n) { return !strcmp(n, "RECOMP_EXTRAS_WINGS") ? g_ailes : f_cfg(n); }
 
 static void ciel(int carte) {   // un niveau neuf, sur cette carte
+    g_nautres = 0;
     remettre();
     VOIR(!atomic_load(&g_vrilles_n), "un autre niveau : il ne reste aucun chasseur d'avant (%d)", atomic_load(&g_vrilles_n));
     g_nchasseurs = g_ntrainees = g_njournal = 0;
@@ -68,6 +72,19 @@ static void ciel(int carte) {   // un niveau neuf, sur cette carte
     g_vitesse = 0;
     g_aide_o = composant(nouvelle_entite(v3(0, 0, 0)), type_de(9, "enemy_helper_singleton", 0, NULL));
     EC(g_aide_o + 0x480, int32_t) = carte, g_aide_o[0x490] = 1;
+    for (g_nautres = 0; g_nautres < g_escorte; g_nautres++) {   // chacun son entité, son état, et son script de vol
+        const int e = nouvelle_entite(v3(-200, 300 * (float)(g_nautres - 1), 0));
+        uint8_t *etat = composant(e, type_de(TYPE_ARWING, "arwing_state", 0, NULL));
+        g_autres_o[g_nautres] = composant(e, type_de(1, "script", 0, NULL));
+        EC(etat + 0x38, int32_t) = 3, refer(g_autres_o[g_nautres] + 0xa0, etat);
+    }
+}
+// Une étape du jeu : celle d'etape(), et celle de chaque autre véhicule par le même gestionnaire, l'un avant le joueur, les autres après
+static void original_autre(SarCpu *c) { (void)c; }
+static void etape_escortee(void) {
+    if (g_nautres) appeler(F_VOL_ARWING, g_autres_o[0], 0, original_autre);
+    g_autre_etape = NULL, etape(), g_autre_etape = etape_escortee;
+    for (int i = 1; i < g_nautres; i++) appeler(F_VOL_ARWING, g_autres_o[i], 0, original_autre);
 }
 static Chasseur *chasseur(int classe, V3 p, int genre, int p_no) {
     static const uint32_t base[] = {0x870ae048, 0x8ed78914, 0x8bea816f};
@@ -102,6 +119,11 @@ static Vrille *vrille_de(const Chasseur *h) {
     return NULL;
 }
 static int retenus(void) { return atomic_load(&g_vrilles_n); }
+static int places_de(const Chasseur *h) {   // combien de places de la table sont à lui
+    int n = 0;
+    for (int i = 0; i < VRILLES; i++) n += g_vrilles[i].vu && g_vrilles[i].cle.rec == fiche(h->o);
+    return n;
+}
 
 // Les fumées du jeu, comme dans essai_casse.c : elles suivent le milieu du vaisseau ; lâchées, elles s'éteignent après 1,4 s
 static void fumee_du_jeu(const Chasseur *h) {
@@ -312,6 +334,25 @@ static void essai_aile(void) {
             toucher_a(h, v3(2500, (face ? 40 : -40) * kCote[cote], 0), 1, 0, 10);
             VOIR(vrille_de(h) && vrille_de(h)->cote == cote && CH(h, SENS) == (cote ? 0 : 1), "de %s, touché à %s", face ? "face" : "dos", cote ? "sa droite" : "sa gauche");
         }
+    // ce que le jeu a choisi en l'abattant, vu à la première passe : wrk3 à 2 ou plus, il culbuterait, remis à 0 ; à 0 ou 1, il roule déjà,
+    // laissé. Et time0 n'est remonté que pour les deux autres scripts : à 0 chez un chasseur sur rails (un autre script l'y aurait mis), il
+    // reste au jeu, qui le fait éclater à son étape suivante
+    static const int chutes[] = {0, 1, 2, 3, 5};
+    for (size_t i = 0; i < sizeof chutes / sizeof *chutes; i++)
+        for (int reste = 0; reste <= 300; reste += 300) {
+            ciel(0);
+            regler(R_VRILLE, 2);
+            h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), 9, 0);
+            toucher(h, 40, 1, 0, 10), etape_chasseur(h);
+            VOIR(CH(h, MODE) == 3 && CH(h, TEMPS0) == 300, "abattu de ce coup");
+            CH(h, CHUTE) = chutes[i], CH(h, TEMPS0) = reste;
+            etape();
+            VOIR(vrille_de(h) && vrille_de(h)->tombe == 1 && CH(h, CHUTE) == (chutes[i] < 2 ? chutes[i] : 0), "wrk3 %d : %d après la première passe", chutes[i], CH(h, CHUTE));
+            VOIR(CH(h, TEMPS0) == reste, "sur rails, time0 n'est pas écrit : %d, il était à %d", CH(h, TEMPS0), reste);
+            etapes(2);
+            if (reste) VOIR(!h->eclate && penche(h) == 1 && h->tangage == 0 && CH(h, CHUTE) == (chutes[i] < 2 ? chutes[i] : 0), "wrk3 %d : il roule, sans culbuter (%f)", chutes[i], aile_droite(h));
+            else VOIR(h->eclate && !retenus(), "time0 à 0 sur rails : il éclate comme le jeu le veut");
+        }
 }
 
 // La taille des ailes : de là à 150 de son milieu, dans ses axes, quelle que soit son échelle
@@ -326,7 +367,7 @@ static void essai_taille(void) {
             if (k & 2) g_pose[h->ent].s = v3(2, 2, 2), h->pose = g_pose[h->ent].q = (Q4){0.5f, 0.5f, 0.5f, 0.5f};
             toucher(h, cas[i].ecart * kCote[k & 1], 1, 0, 10);
             VOIR((retenus() == 1) == cas[i].aile && CH(h, VIE) == (cas[i].aile ? 10 : 24), "taille %d, à %.0f : %d", cas[i].taille, cas[i].ecart * kCote[k & 1], retenus());
-            VOIR(!cas[i].aile || vrille_de(h)->cote == (k & 1), "et du bon côté");
+            VOIR(!cas[i].aile || (vrille_de(h) && vrille_de(h)->cote == (k & 1)), "et du bon côté");
         }
 }
 
@@ -461,6 +502,28 @@ static void essai_as(void) {
             etapes(2);
             VOIR(h->eclate && !retenus(), "cas %d : puis il éclate", (int)i);
         }
+}
+
+// Le joueur fait deux étapes quand l'ennemi en fait une : une fois sur deux, la passe voit le chasseur avant que son étape n'ait
+// compté le coup. Il est en vie, le coup attend : il reste retenu, et tombe ensuite comme les autres.
+static void essai_attente(void) {
+    static const Sorte sortes[] = {{CHASSEUR_MOTIF, 1}, {CHASSEUR_LOUP, 0, 30, 0, 14}, {CHASSEUR_KATINA, 0, 0, 0, 16}};
+    for (size_t s = 0; s < 3; s++)
+        for (int avant = 1; avant <= 2; avant++)
+            for (int cote = 0; cote < 2; cote++) {
+                Chasseur *h = de_sorte(sortes[s]);
+                g_sort.chute = 2, g_sort.reste = 0, g_sort.sens = cote;   // de lui-même, le jeu le ferait culbuter, ou éclater sans tomber
+                toucher(h, kCote[cote] * 40, 1, 0, 10);
+                for (int i = 0; i < avant; i++) {
+                    etape();
+                    VOIR(retenus() == 1 && vrille_de(h) && !vrille_de(h)->tombe && CH(h, COUP) == 1 && CH(h, VIE) == 10, "sorte %d, étape %d du joueur avant la sienne : toujours retenu (%d)", (int)s, i, retenus());
+                }
+                VOIR(!dits("survived the hit") && !dits("left alone, mode"), "et rien n'en est dit");
+                etapes(1);
+                VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) < 2 && CH(h, TEMPS0) > 0 && retenus() == 1, "sorte %d : abattu, et il roulera : wrk3 %d, time0 %d", (int)s, CH(h, CHUTE), CH(h, TEMPS0));
+                etapes(3);
+                VOIR(!h->eclate && penche(h) == cote, "sorte %d : il roule du côté touché (%f)", (int)s, aile_droite(h));
+            }
 }
 
 // « Picked wing » : l'aile choisie par le joueur, verrou tenu, quel que soit le tir et où qu'il touche. Le verrou est publié ici à
@@ -686,7 +749,7 @@ static void essai_zones_choix(void) {
                         LIRE(vu, g_vise);
                         VOIR(vu.vie < 0, "une aile n'a pas de jauge : %f", vu.vie);
                         toucher(h, kCote[cote] * coups[t].ecart, 1, coups[t].tir, 10);
-                        VOIR(CH(h, VIE) == 10 && CH(h, SENS) == (cote ? 0 : 1) && retenus() == 1 && vrille_de(h)->cote == cote, "mode %d, coup %d : pour l'aile choisie (vie %d, sens %d)", mode, (int)t, CH(h, VIE), CH(h, SENS));
+                        VOIR(CH(h, VIE) == 10 && CH(h, SENS) == (cote ? 0 : 1) && retenus() == 1 && vrille_de(h) && vrille_de(h)->cote == cote, "mode %d, coup %d : pour l'aile choisie (vie %d, sens %d)", mode, (int)t, CH(h, VIE), CH(h, SENS));
                         VOIR(dits("the wing picked: shot down") == 1 && !blesse_connu(h) && !dits("breakable parts: hit"), "dit au journal, et pas compté comme une aile de Star Wolf");
                         etapes(1);
                         VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) < 2 && CH(h, TEMPS0) > 0, "abattu de ce coup, et il roulera : wrk3 %d, time0 %d", CH(h, CHUTE), CH(h, TEMPS0));
@@ -906,6 +969,27 @@ static void essai_regle(void) {
         }
         VOIR(dits("roll rule confirmed") == 1 && dits("roll rule learned") == (conv < 0) && atomic_load(&g_vrille_inverse) == (conv < 0), "dit une fois par session");
     }
+    // deux qui tombent ensemble, du même côté ou non : la règle n'est apprise qu'une fois. Le second, dont le sens vient d'être récrit,
+    // reprend sa mesure de là : sinon il mesurerait à cheval sur les deux sens, et déferait ce que le premier a appris.
+    for (int cas = 0; cas < 8; cas++) {
+        const int conv = cas & 1 ? -1 : 1, ca = cas >> 1 & 1, cb = cas >> 2 & 1;
+        ciel(0);
+        g_convention = conv;
+        regler(R_VRILLE, 2);
+        g_sort.chute = 0;
+        Chasseur *a = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), 1, 0), *b = chasseur(CHASSEUR_MOTIF, v3(2500, 600, 0), 4, 0), *d = chasseur(CHASSEUR_MOTIF, v3(2500, -600, 0), 5, 0);
+        toucher(a, kCote[ca] * 40, 1, 0, 10), g_ns += 1000000, toucher(b, kCote[cb] * 40, 1, 0, 10);
+        VOIR(retenus() == 2, "deux à la fois");
+        etapes(12);
+        VOIR(penche(a) == ca && penche(b) == cb, "cas %d : chacun de son côté (%d et %d, voulus %d et %d)", cas, penche(a), penche(b), ca, cb);
+        VOIR(atomic_load(&g_vrille_inverse) == (conv < 0) && dits("roll rule learned") == (conv < 0) && dits("roll rule confirmed") == 1,
+             "cas %d : la règle (à l'envers %d), apprise %d fois, confirmée %d fois", cas, atomic_load(&g_vrille_inverse), dits("roll rule learned"), dits("roll rule confirmed"));
+        toucher(d, kCote[!ca] * 40, 1, 0, 10), etapes(1);
+        for (int i = 0; i < 6; i++) {
+            etapes(1);
+            VOIR(penche(d) == !ca, "cas %d, le suivant, étape %d : du bon côté (%f)", cas, i, aile_droite(d));
+        }
+    }
     for (int cas = 0; cas < 6; cas++) {
         const int conv = cas & 1 ? -1 : 1;
         // son entité ne roule pas avec lui : rien à en apprendre
@@ -965,7 +1049,7 @@ static void essai_fumee(void) {
                 g_vrille_fumee = 1;
                 continue;
             }
-            VOIR(!EC(t + 0x40, uint64_t) && t[0x50] == 0x12 && vrille_de(h)->fumee.etat == FUMEE_TENUE, "reprise au jeu");
+            VOIR(!EC(t + 0x40, uint64_t) && t[0x50] == 0x12 && vrille_de(h) && vrille_de(h)->fumee.etat == FUMEE_TENUE, "reprise au jeu");
             for (int i = 0; i < 90; i++) {   // trois secondes : elle ne s'éteint pas, et reste à l'aile, qui tourne avec lui
                 g_pose[h->ent].p = plus(g_pose[h->ent].p, v3(3, -4, 1));
                 etapes(1);
@@ -986,8 +1070,33 @@ static void essai_fumee(void) {
         Chasseur *h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), 1, 0);
         const int recherches = g_recherches;
         toucher(h, -40, 1, 0, 10), etapes(25);
-        if (fume) VOIR(g_ntrainees == 1 && vrille_de(h)->fumee.etat == FUMEE_TENUE && norme(moins(place_de(g_trainees[0]), a_l_aile(h, 0))) < 0.1f, "sur rails : sa fumée à l'aile gauche");
-        else VOIR(!g_ntrainees && vrille_de(h)->fumee.etat == FUMEE_PERDUE && g_recherches - recherches == 31, "pas de fumée : il n'insiste pas (%d recherches)", g_recherches - recherches);
+        if (fume) VOIR(g_ntrainees == 1 && vrille_de(h) && vrille_de(h)->fumee.etat == FUMEE_TENUE && norme(moins(place_de(g_trainees[0]), a_l_aile(h, 0))) < 0.1f, "sur rails : sa fumée à l'aile gauche");
+        else VOIR(!g_ntrainees && vrille_de(h) && vrille_de(h)->fumee.etat == FUMEE_PERDUE && g_recherches - recherches == 31, "pas de fumée : il n'insiste pas (%d recherches)", g_recherches - recherches);
+        if (!fume) VOIR(dits("no smoke found for this one, 0 trails in the game") == 1, "dit au journal, avec leur nombre");
+    }
+    // une grande bataille : bien d'autres fumées dans le jeu avant la sienne, celles de tous ceux qui tombent. Elle est trouvée parmi
+    // elles ; et s'il y en a plus que la liste n'en tient, elle n'y est peut-être pas : le journal dit que la liste est pleine.
+    for (int cas = 0; cas < 2; cas++) {
+        const int autres = cas ? TRAINEES_MAX : 40;
+        ciel(16);
+        regler(R_VRILLE, 2);
+        g_sort.chute = 0, g_sort.reste = 300;
+        Chasseur *k = chasseur(CHASSEUR_KATINA, v3(2500, 900, 0), 0, 0), *h = chasseur(CHASSEUR_KATINA, v3(2500, 0, 0), 0, 0);
+        char pleine[96];
+        snprintf(pleine, sizeof pleine, "no smoke found for this one, %d or more trails in the game", TRAINEES_MAX);
+        for (int i = 0; i < autres; i++) fumee_du_jeu(k);
+        toucher(h, 40, 1, 0, 10), etape_chasseur(h);
+        uint8_t *t = g_trainees[(g_ntrainees - 1) & 63];
+        VOIR(CH(h, MODE) == 3 && g_ntrainees == autres + 1 && EC(t + 0x40, uint64_t) == fiche(h->transf), "abattu : la fumée du jeu, après %d autres", autres);
+        etapes(20);
+        if (!cas) {
+            VOIR(vrille_de(h) && vrille_de(h)->fumee.etat == FUMEE_TENUE && !EC(t + 0x40, uint64_t) && norme(moins(place_de(t), a_l_aile(h, 1))) < 0.1f, "%d autres fumées : la sienne à son aile", autres);
+            VOIR(!dits("no smoke found"), "et rien de perdu");
+        } else {
+            VOIR(vrille_de(h) && vrille_de(h)->fumee.etat == FUMEE_PERDUE && EC(t + 0x40, uint64_t) == fiche(h->transf), "plus de fumées que la liste n'en tient : la sienne reste au jeu");
+            VOIR(dits(pleine) == 1, "et le journal dit que la liste est pleine");
+        }
+        VOIR(!h->eclate && penche(h) == 1, "il tombe du bon côté (%f)", aile_droite(h));
     }
 }
 
@@ -1015,8 +1124,9 @@ static void essai_os(void) {
         VOIR(g_os.n == m, "son modèle n'est plus là : plus d'appel (%d)", g_os.n - m);
     }
     for (int cas = 0; cas < 6; cas++) {   // un autre genre ; pas de modèle à moins de 60 ; l'option éteinte ; la fonction n'est pas sûre ; ôtée en route ; tous les genres
-        static const Sorte sortes[] = {{CHASSEUR_MOTIF, 1}, {CHASSEUR_MOTIF, 9}, {CHASSEUR_LOUP, 0, 30, 0, 14}, {CHASSEUR_KATINA, 0, 0, 0, 16}};
-        for (int s = 0; s < 4; s++) {
+        static const Sorte sortes[] = {{CHASSEUR_MOTIF, 1}, {CHASSEUR_MOTIF, 9}, {CHASSEUR_LOUP, 0, 30, 0, 14}, {CHASSEUR_KATINA, 0, 0, 0, 16},
+                                       {CHASSEUR_LOUP, 9, 30, 0, 14}, {CHASSEUR_KATINA, 9, 0, 0, 16}};   // chno 9 chez un autre script : pas un tripode
+        for (int s = 0; s < 6; s++) {
             if (cas == 0 ? s == 1 : cas < 5 && s != 1) continue;   // d'abord les autres que le tripode ; puis lui seul ; enfin tous
             Chasseur *h = de_sorte(sortes[s]);
             g_sort.chute = 0, g_sort.reste = 100;
@@ -1048,6 +1158,32 @@ static void essai_os(void) {
     toucher(h, 40, 1, 0, 10), etapes(8);
     VOIR(!g_os.n && CH(h, MODE) == 3, "aucun modèle animé dans le jeu : aucun appel");
     g_vrille_toutes = 0;
+    // une foule de modèles animés, créés avant le sien ; et, une fois sur deux, un autre tripode de sa formation à 45 de lui. Tant que
+    // la liste les tient tous, le sien est trouvé parmi eux. Coupée (MODELES_MAX : ici bien plus tôt qu'en jeu), le sien n'y est
+    // peut-être pas : aucun n'est pris, surtout pas celui du voisin, qui perdrait son aile sans avoir été touché ; et le journal le dit.
+    for (int cas = 0; cas < 4; cas++) {
+        const int autres = cas < 2 ? MODELES_MAX - 6 : MODELES_MAX + 40;
+        char coupee[96];
+        snprintf(coupee, sizeof coupee, "%d animated models or more in the game: the list is cut, none taken", MODELES_MAX);
+        ciel(0);
+        regler(R_VRILLE, 2), regler(R_VRILLE_OS, 1);
+        g_sort.chute = 0;
+        h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), GENRE_TRIPODE, 0);
+        Chasseur *voisin = cas & 1 ? chasseur(CHASSEUR_MOTIF, v3(2500, 45, 0), GENRE_TRIPODE, 0) : NULL;
+        const int du_voisin = voisin ? modele(v3(2500, 45, 0)) : -1;
+        for (int i = 0; i < autres; i++) modele(v3(-5000, 100 * (float)i, 0));
+        const int sien = modele(v3(2500, 0, 0));
+        toucher(h, 40, 1, 0, 10), etapes(6);
+        if (cas < 2) {
+            VOIR(g_os.n > 0 && os_entite() == sien && !strcmp(os_dit(), "wing_r_bind"), "%d autres modèles : le sien (%d appels, sur %d)", autres, g_os.n, g_os.n ? os_entite() : -1);
+            VOIR(dits("animated models in the game, bone wing_r_bind (0 away)") == 1 && !dits("the list is cut"), "dit au journal");
+        } else {
+            VOIR(!g_os.n, "plus de modèles que la liste n'en tient : aucun appel (%d, sur %s)", g_os.n, !g_os.n ? "aucun" : os_entite() == du_voisin ? "celui du voisin" : "un autre");
+            VOIR(dits(coupee) == 1 && !dits("none near this one"), "et le journal dit que la liste est coupée, une fois");
+        }
+        VOIR(CH(h, MODE) == 3 && penche(h) == 1, "il tombe du bon côté");
+        if (voisin) VOIR(CH(voisin, MODE) == 2 && CH(voisin, VIE) == 24 && CH(voisin, SENS) == -1, "son voisin n'a rien");
+    }
 }
 
 // La table : plus de chasseurs que de places ; une fiche qui resert ; ceux qui survivent ; l'option ôtée pendant une chute
@@ -1076,10 +1212,23 @@ static void essai_places(void) {
     etapes(1);
     VOIR(CH(h, MODE) == 2 && CH(h, VIE) == 10 && !retenus() && dits("survived") == 1, "protégé : il survit (vie %d), oublié (%d)", CH(h, VIE), retenus());
     toucher(h, -40, 1, 0, 10);
-    VOIR(retenus() == 1 && vrille_de(h)->cote == 0 && CH(h, SENS) == 1, "touché de nouveau, de l'autre côté : une place, la sienne");
+    VOIR(retenus() == 1 && vrille_de(h) && vrille_de(h)->cote == 0 && CH(h, SENS) == 1, "touché de nouveau, de l'autre côté : une place, la sienne");
     g_protege = 0, g_sort.chute = 2;
     etapes(4);
     VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) == 0 && penche(h) == 0, "plus protégé : abattu, de ce côté");
+    // le même, épargné par son étape, touché de nouveau avant que la passe ne l'ait vu : toujours une seule place, la sienne
+    ciel(0);
+    regler(R_VRILLE, 2);
+    g_protege = 1;
+    h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), 1, 0);
+    toucher(h, 40, 1, 0, 10), etape_chasseur(h);
+    VOIR(CH(h, MODE) == 2 && !CH(h, COUP) && retenus() == 1 && places_de(h) == 1, "épargné, et pas encore oublié");
+    g_ns += 1000000, toucher(h, -40, 1, 0, 10);
+    VOIR(retenus() == 1 && places_de(h) == 1 && vrille_de(h) && vrille_de(h)->cote == 0 && CH(h, SENS) == 1, "touché de nouveau : une seule place (%d), pour l'autre aile", places_de(h));
+    etape();
+    VOIR(retenus() == 1 && !dits("survived"), "ce coup-là attend son étape : toujours retenu");
+    etape_chasseur(h), etape();
+    VOIR(CH(h, MODE) == 2 && !retenus() && dits("survived") == 1, "épargné de nouveau : oublié, et dit une fois (%d)", dits("survived"));
     // un autre coup prend la place du nôtre avant son étape
     ciel(0);
     regler(R_VRILLE, 2);
@@ -1102,6 +1251,19 @@ static void essai_places(void) {
     VOIR(!retenus() && CH(h, SENS) == -1 && CH(h, CHUTE) == 2 && CH(h, VIE) == 24 && dits("is gone") == 1, "une fiche resservie n'hérite de rien (sens %d, wrk3 %d)", CH(h, SENS), CH(h, CHUTE));
     toucher(h, -40, 1, 0, 10), etapes(3);
     VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) == 0 && penche(h) == 0, "et lui-même se touche à l'aile comme un autre");
+    // retenu, puis ni en vie ni abattu : le jeu en fait autre chose. Oublié, plus rien n'y est écrit
+    for (int mode = 0; mode < 6; mode++)
+        for (int tombait = 0; tombait < 2 && mode != 2 && mode != 3; tombait++) {
+            ciel(0);
+            regler(R_VRILLE, 2);
+            g_sort.chute = 0;
+            h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), 1, 0);
+            toucher(h, 40, 1, 0, 10), etapes(2 * tombait);
+            VOIR(CH(h, MODE) == 2 + tombait && retenus() == 1, "retenu : %s", tombait ? "il tombe" : "son coup attend");
+            CH(h, MODE) = mode, CH(h, SENS) = 7;
+            etape();
+            VOIR(!retenus() && CH(h, SENS) == 7 && dits("left alone, mode") == 1, "mode %d : oublié (%d), plus rien d'écrit (sens %d)", mode, retenus(), CH(h, SENS));
+        }
     // l'option ôtée pendant qu'il tombe, ou un deuxième joueur qui arrive : rendu au jeu, plus rien n'est écrit
     for (int cas = 0; cas < 2; cas++) {
         ciel(0);
@@ -1121,6 +1283,26 @@ static void essai_places(void) {
     }
 }
 
+// Un film tient le vaisseau du joueur, ou plus : posé ici à la main, comme le laisse film_etape() (film.h a ses propres essais). Et
+// l'étape du vaisseau, avec où rendre sa valeur comme le jeu le donne : rend 1 si le film l'a figée, l'original n'est pas passé.
+static void filmer(int oui) {
+    prendre();
+    g_film.phase = oui, g_film.etat = fiche(g_etat_o), g_film.etat_gen = EC(fiche(g_etat_o) + 0x40, int32_t);
+    rendre();
+    atomic_store(&g_film_f, oui ? 300 : 0), atomic_store(&g_film_ns, oui ? g_ns : 0);
+}
+static int etape_figee(void) {
+    SarCpu c;
+    Valeur r;
+    for (int i = 0; i < 31; i++) c.x[i] = 0xaaaa0000u + (uint64_t)i;
+    c.x[0] = adr(&g_ctx), c.x[8] = adr(&r), c.sp = 0, c.pc = fonction(F_VOL_ARWING);
+    EC(g_vm + 0x18, uint64_t) = adr(g_vaisseau_o);
+    g_origine = original_vol, g_original_vu = 0;
+    for (int i = g_nrempl - 1; i >= 0; i--)
+        if (g_rempl[i].adresse == c.pc) { g_rempl[i].fn(&c); break; }
+    return !g_original_vu;
+}
+
 // Le film voit toujours mourir celui qui est abattu à l'aile : par le joueur, à l'étape où le jeu l'abat
 static void essai_film_voit(void) {
     ciel(0);
@@ -1138,6 +1320,86 @@ static void essai_film_voit(void) {
     EC(g_vm + 0x18, uint64_t) = adr(g_vaisseau_o);
     VOIR(film_guetter(&c, adr(g_vm), &l, &mort) && mort.cle.rec == fiche(h->o) && mort.vaut, "le film le voit mourir, par le joueur");
     film_oublier();
+    // Et pendant qu'un film tient le vaisseau du joueur : son étape n'a pas lieu, la passe si, avant. Abattu pendant le film, il ne
+    // culbute pas, n'éclate pas sur place et ne roule pas de l'autre côté, comme le jeu venait d'en décider : le film le montre tomber
+    // du côté de l'aile touchée.
+    static const struct { int classe, carte, chute, reste; } cas[] = {{CHASSEUR_MOTIF, 0, 2, 300}, {CHASSEUR_LOUP, 14, 1, 0}, {CHASSEUR_KATINA, 16, 0, 0}};
+    for (size_t i = 0; i < sizeof cas / sizeof *cas; i++)
+        for (int cote = 0; cote < 2; cote++) {
+            ciel(cas[i].carte);
+            regler(R_VRILLE, 2);
+            g_sort.chute = cas[i].chute, g_sort.reste = cas[i].reste, g_sort.sens = cote, g_jeu_tire = 1;
+            h = chasseur(cas[i].classe, v3(2500, 0, 0), 1, 30);
+            toucher(h, kCote[cote] * 40, 1, 0, 10);
+            filmer(1);
+            etape_chasseur(h);
+            VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) == cas[i].chute && CH(h, TEMPS0) == cas[i].reste && CH(h, SENS) == cote, "cas %d : abattu pendant le film, comme le jeu veut", (int)i);
+            VOIR(etape_figee(), "cas %d : le film tient le vaisseau, son étape n'a pas lieu", (int)i);
+            VOIR(vrille_de(h) && vrille_de(h)->tombe == 1 && CH(h, CHUTE) < 2 && CH(h, TEMPS0) == (cas[i].reste ? cas[i].reste : 50) && CH(h, SENS) == !cote,
+                 "cas %d : la passe a lieu quand même : wrk3 %d, time0 %d, sens %d", (int)i, CH(h, CHUTE), CH(h, TEMPS0), CH(h, SENS));
+            for (int k = 0; k < 8; k++) {
+                etape_chasseur(h);
+                VOIR(etape_figee() && etape_figee() && !h->eclate && penche(h) == cote && h->tangage == 0, "cas %d, étape %d du film : il roule du côté touché (%f)", (int)i, k, aile_droite(h));
+            }
+            VOIR(vrille_de(h) && vrille_de(h)->tombe == 17, "une passe par étape du joueur, qui n'a pas lieu : %d", vrille_de(h) ? vrille_de(h)->tombe : -1);
+            filmer(0);
+            VOIR(!etape_figee(), "le film fini : le vaisseau vole");
+        }
+}
+
+// D'autres véhicules que celui du joueur passent par le même gestionnaire (sur_vol), avant et après lui : la passe n'a lieu qu'à son
+// étape à lui. Tout s'y compte en passes : ce qu'on dit au moteur, la patience pour la fumée, les trois essais pour le modèle animé.
+static void essai_escorte(void) {
+    const int avant = g_escorte;
+    g_escorte = 3;
+    ciel(0);
+    regler(R_VRILLE, 2), regler(R_VRILLE_OS, 1);
+    g_sort.chute = 0;
+    Chasseur *h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), GENRE_TRIPODE, 0);
+    modele(v3(2500, 0, 0));
+    toucher(h, 40, 1, 0, 10), etapes(1);
+    VOIR(g_nautres == 3 && CH(h, MODE) == 3 && vrille_de(h) && vrille_de(h)->tombe > 0, "il tombe, trois autres véhicules en vol");
+    const int passes = vrille_de(h) ? vrille_de(h)->tombe : 0, os = g_os.n, etapes_ = g_etapes;
+    etapes(10);
+    VOIR(g_etapes - etapes_ >= 19 && vrille_de(h) && vrille_de(h)->tombe - passes == g_etapes - etapes_ && g_os.n - os == g_etapes - etapes_,
+         "une passe par étape du joueur : %d passes, %d fois l'os, en %d étapes", vrille_de(h) ? vrille_de(h)->tombe - passes : -1, g_os.n - os, g_etapes - etapes_);
+    // l'étape d'un autre véhicule, seule : rien n'est lu ni écrit ; celle du joueur : le sens est redit
+    CH(h, SENS) = 7;
+    for (int i = 0; i < g_nautres; i++) appeler(F_VOL_ARWING, g_autres_o[i], 0, original_autre);
+    VOIR(CH(h, SENS) == 7 && g_os.n - os == g_etapes - etapes_ && g_original_vu, "l'étape d'un autre véhicule : la sienne a lieu, sans passe (sens %d)", CH(h, SENS));
+    etape();
+    VOIR(CH(h, SENS) == 0 && g_os.n - os == g_etapes - etapes_ + 1, "celle du joueur : une passe (sens %d)", CH(h, SENS));
+    // en Landmaster ou en sous-marin, c'est le même gestionnaire : la passe a lieu aussi
+    static const int genres[] = {F_VOL_LANDMASTER, F_VOL_SOUSMARIN};
+    for (int i = 0; i < 2; i++) {
+        ciel(0);
+        regler(R_VRILLE, 2);
+        g_genre = genres[i], g_sort.chute = 2;
+        h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), 1, 0);
+        toucher(h, -40, 1, 0, 10), etapes(4);
+        VOIR(CH(h, MODE) == 3 && CH(h, CHUTE) == 0 && penche(h) == 0, "véhicule %d : il roule du côté touché (wrk3 %d)", i, CH(h, CHUTE));
+        g_genre = F_VOL_ARWING;
+    }
+    // sa fumée, que les requêtes ne voient qu'après huit étapes des ennemis : seize du joueur, la patience en compte trente
+    ciel(14);
+    regler(R_VRILLE, 2);
+    g_sort.chute = 0, g_sort.reste = 200, g_retard_fumee = 8;
+    h = chasseur(CHASSEUR_LOUP, v3(2500, 0, 0), 0, 20);
+    toucher(h, 40, 1, 0, 10), etapes(12);
+    VOIR(g_ntrainees == 1 && vrille_de(h) && vrille_de(h)->fumee.etat == FUMEE_TENUE && norme(moins(place_de(g_trainees[0]), a_l_aile(h, 1))) < 0.1f && !dits("no smoke found"),
+         "une fumée vue tard : attendue, et tenue à son aile (état %d)", vrille_de(h) ? vrille_de(h)->fumee.etat : -1);
+    // son modèle animé, trop loin à la première étape du joueur, près de lui à la suivante : les trois essais ne sont pas dépensés d'un coup
+    ciel(0);
+    regler(R_VRILLE, 2), regler(R_VRILLE_OS, 1);
+    g_sort.chute = 0;
+    h = chasseur(CHASSEUR_MOTIF, v3(2500, 0, 0), GENRE_TRIPODE, 0);
+    const int sien = modele(v3(2500, 500, 0));
+    toucher(h, 40, 1, 0, 10), etape_chasseur(h), etape();
+    VOIR(CH(h, MODE) == 3 && !g_os.n && vrille_de(h) && vrille_de(h)->tombe == 1 && vrille_de(h)->modele.essais == 1, "première étape du joueur : un essai (%d), rien à moins de 60", vrille_de(h) ? vrille_de(h)->modele.essais : -1);
+    g_pose[sien].p = v3(2500, 10, 0);
+    etape();
+    VOIR(g_os.n == 1 && os_entite() == sien && !dits("none near this one"), "à la suivante, son modèle est là : trouvé (%d appels)", g_os.n);
+    g_escorte = avant;
 }
 
 // N'importe quoi dans la mémoire des chasseurs, des coups et des réglages au hasard : ni plantage, ni vie qui monte, ni rien d'écrit
@@ -1157,6 +1419,7 @@ static void essai_bruit_vrille(void) {
     srand(9);
     for (int tour = 0; tour < 160; tour++) {
         static const int cartes[] = {0, 14, 16, 17, 18, 19, -1}, genres[] = {0, 1, 4, 5, 9, 10, 11, 15, 54, 55, 2, 43, 3};
+        g_escorte = tour & 3;   // seul, ou d'autres véhicules en vol (sans rien changer à ce qui est tiré au sort)
         ciel(cartes[rand() % 7]);
         regler(R_VRILLE, rand() % 4 ? 1 + rand() % 2 : 0), regler(R_VRILLE_AILE, rand() % 120), regler(R_VRILLE_OS, rand() & 1), regler(R_VERROU, rand() % 4), regler(R_CASSE, rand() % 3);
         regler(R_RALENTI, rand() % 3), regler(R_AILE, rand() % 9);
@@ -1205,12 +1468,22 @@ static void essai_bruit_vrille(void) {
             if (k % 40 == 0) peindre("vrille-bruit");
         }
     }
-    g_pause = 0, g_vrille_toutes = 0;
+    g_pause = 0, g_vrille_toutes = 0, g_escorte = 0;
+}
+
+// Le moteur de mods refuse de remplacer cette fonction-là, et accepte les autres
+static uint64_t g_refusee;
+static int f_remplacer_sauf(uint64_t a, SarGuestFn fn) { return a != g_refusee && f_remplacer(a, fn); }
+static int impacts_remplaces(void) {   // combien de fois sur_impact a pris la place d'une fonction du jeu
+    int n = 0;
+    for (int i = 0; i < g_nrempl; i++) n += g_rempl[i].fn == sur_impact;
+    return n;
 }
 
 int main(int n, char **v) {
-    g_dossier = n > 1 ? v[1] : NULL;
+    g_dossier = n > 1 && *v[1] ? v[1] : NULL;
     g_suivre = 0;   // comme il est construit pour jouer
+    g_autre_etape = etape_escortee;
     g_mem = mmap(NULL, MAIN_TAILLE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     g_ents = calloc(NB, 0xb8), g_comps = calloc(NB, 0x58), g_liens = calloc(NB, 16), g_moteur = calloc(1, 0x200), g_appli = calloc(1, 0x2000), g_vm = calloc(1, 0x100);
     for (int f = 0; f < F_NB; f++) memcpy(g_mem + kFonctions[f].adresse, kFonctions[f].debut, 16);
@@ -1229,10 +1502,18 @@ int main(int n, char **v) {
     g_mem[kFonctions[F_IMPACT_BASE].adresse] ^= 1;
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vise_sure && g_loup_sur && !g_vrille_sure && !g_vrille_fumee && !g_vrille_os_sure, "autre version : %d %d %d", g_vrille_sure, g_vrille_fumee, g_vrille_os_sure);
     VOIR(dits("is not the expected function") == 1 && dits("fighter spin-outs 0 (smoke 0, wings off 0)") == 1, "dit au départ");
+    VOIR(!impacts_remplaces(), "et aucun des deux gestionnaires n'est remplacé (%d)", impacts_remplaces());
     essai_absente();
     g_mem[kFonctions[F_IMPACT_BASE].adresse] ^= 1, g_mem[kFonctions[F_IMPACT_MOTIF].adresse + 5] ^= 4, g_nrempl = g_nimage = 0;
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vise_sure && !g_vrille_sure, "l'autre gestionnaire : %d", g_vrille_sure);
+    VOIR(!impacts_remplaces(), "aucun des deux n'est remplacé non plus (%d)", impacts_remplaces());
     g_mem[kFonctions[F_IMPACT_MOTIF].adresse + 5] ^= 4, g_nrempl = g_nimage = 0;
+    // les deux sont là, mais le second remplacement est refusé : le premier est fait, l'option n'est pas sûre, et il ne fait rien
+    g_refusee = fonction(F_IMPACT_BASE), g_api.override_address = f_remplacer_sauf;
+    VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vise_sure && g_loup_sur && !g_vrille_sure && !g_vrille_fumee && !g_vrille_os_sure, "un remplacement refusé : %d %d %d", g_vrille_sure, g_vrille_fumee, g_vrille_os_sure);
+    VOIR(impacts_remplaces() == 1, "un seul des deux gestionnaires est remplacé (%d)", impacts_remplaces());
+    essai_absente();
+    g_api.override_address = f_remplacer, g_nrempl = g_nimage = 0;
     VOIR(sar_plugin_init(&g_api, 1, &message) == 0 && g_vrille_sure && !g_vrille_fumee && !g_vrille_os_sure, "sans les noms de la fumée et du modèle animé : %d %d %d", g_vrille_sure, g_vrille_fumee, g_vrille_os_sure);
     strcpy((char *)g_mem + NOM_TRAINEE, "enemy_smoke_trail.vscript"), strcpy((char *)g_mem + NOM_ANIMATION, "enemy_animation_controller.vscript");
     g_mem[kFonctions[F_OS].adresse + 9] ^= 2, g_nrempl = g_nimage = 0;
@@ -1254,6 +1535,7 @@ int main(int n, char **v) {
     essai_taille();
     essai_autres();
     essai_as();
+    essai_attente();
     essai_choisie();
     essai_zones();
     essai_zones_choix();
@@ -1264,6 +1546,10 @@ int main(int n, char **v) {
     essai_os();
     essai_places();
     essai_film_voit();
+    essai_escorte();
+    g_escorte = 3;   // et de nouveau, trois autres véhicules en vol : rien n'y change
+    essai_aile(), essai_as(), essai_attente(), essai_regle(), essai_fumee(), essai_os(), essai_places(), essai_film_voit();
+    g_escorte = 0;
     essai_bruit_vrille();
     printf("vrille : %d vérifications, %d ratées\n", g_faits, g_rates);
     return g_rates != 0;

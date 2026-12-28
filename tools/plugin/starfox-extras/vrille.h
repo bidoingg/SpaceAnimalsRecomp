@@ -31,6 +31,9 @@
 #define AILE_DEBUT 14.0f             // ... et d'où à où va sa marque
 #define AILE_BOUT 46.0f
 #define VRILLES 12
+#ifndef MODELES_MAX
+#define MODELES_MAX REQUETE_MAX      // ce que tient la liste des modèles animés : autant que celle des ennemis (moins, pour les essais)
+#endif
 
 enum { CHASSEUR_MOTIF, CHASSEUR_LOUP, CHASSEUR_KATINA };
 static const char *const kChasseurs[] = {"patterned", "wolf", "kt_enemy"};
@@ -266,17 +269,20 @@ static void vrille_fumer(SarCpu *c, uint64_t vm, uint64_t o, uint64_t entite, Vr
             if (g_trace) api->log("fighter spin-outs: smoke on the %s wing after %d frames", kAiles[v->cote], v->fumee.essais);
         } else if (++v->fumee.essais > 30) {
             v->fumee.etat = FUMEE_PERDUE;
-            if (g_trace) api->log("fighter spin-outs: no smoke found for this one, %d trails in the game", n);
+            if (g_trace) api->log("fighter spin-outs: no smoke found for this one, %d%s trails in the game", n, n >= TRAINEES_MAX ? " or more" : "");
         }
     }
     if (v->fumee.etat == FUMEE_TENUE && !fumee_tenir(c, vm, entite, v->fumee.cle, v3(0, kCote[v->cote] * 30, 0))) v->fumee.etat = FUMEE_PERDUE;
 }
 
 // L'entité qui porte le modèle animé de ce vaisseau : celle de son enemy_animation_controller. Il est dans un autre petit arbre, celui
-// de ce que l'on voit du vaisseau : on le trouve par sa place, le plus proche à moins de 60. *n : combien le jeu en a.
+// de ce que l'on voit du vaisseau : on le trouve par sa place, le plus proche à moins de 60. *n : combien le jeu en a. S'il en a plus
+// que la liste n'en tient (*n vaut alors MODELES_MAX), le sien n'y est peut-être pas : aucun n'est pris, plutôt que celui d'un autre.
 static uint64_t vrille_modele(SarCpu *c, uint64_t vm, V3 ici, float *ecart, int *n) {
-    uint64_t f[256], mieux = 0;
-    *ecart = 60, *n = requete(c, vm, TYPE_ANIMATION, NOM_ANIMATION, 0, f, 256);
+    static uint64_t f[MODELES_MAX];   // un seul fil à la fois : la passe est celle du vaisseau du joueur
+    uint64_t mieux = 0;
+    *ecart = 60, *n = requete(c, vm, TYPE_ANIMATION, NOM_ANIMATION, 0, f, MODELES_MAX);
+    if (*n >= MODELES_MAX) return 0;
     for (int j = 0; j < *n; j++) {
         V3 p;
         const uint64_t o = bonne(f[j]) ? objet_de(f[j], lire_i(f[j] + 0x40)) : 0, e = est_type(o, TYPE_ANIMATION) ? entite_de(f[j]) : 0;
@@ -298,7 +304,9 @@ static void vrille_cacher(SarCpu *c, uint64_t vm, uint64_t entite, Vrille *v) {
         const uint64_t e = position(c, vm, entite, &ici) ? vrille_modele(c, vm, ici, &ecart, &n) : 0;
         if (e) v->modele.entite = e, v->modele.gen = lire_i(e + 0x50);
         else v->modele.essais++;
-        if (g_trace && (e || v->modele.essais == 3))
+        if (g_trace && n >= MODELES_MAX && v->modele.essais == 3)
+            api->log("fighter spin-outs: wing off: %s chno %d, %d animated models or more in the game: the list is cut, none taken", kChasseurs[v->classe], v->genre, n);
+        else if (g_trace && (e || v->modele.essais == 3))
             api->log("fighter spin-outs: wing off: %s chno %d, %d animated models in the game, %s%s (%.0f away)", kChasseurs[v->classe], v->genre, n, e ? "bone " : "none near this one",
                      e ? kOs[v->cote] : "", ecart);
     }
@@ -342,10 +350,12 @@ static int vrille_suivre(SarCpu *c, uint64_t vm, Vrille *v) {
     return 1;
 }
 
-// À chaque étape du vaisseau du joueur, tant qu'il y en a. L'option ôtée, ou quelqu'un d'autre qui vole aussi : tous oubliés, sans
-// plus rien écrire ; le jeu finit seul ce qu'il a commencé.
-static void vrille_passer(SarCpu *c, uint64_t vm) {
-    if (!atomic_load(&g_vrilles_n)) return;
+// À chaque étape du vaisseau du joueur (moi : celui dont c'est l'étape), tant qu'il y en a. De lui seul : sur_vol est l'étape de chaque
+// véhicule, or tout ici se compte en passes, et deux véhicules à la fois, chacun sur son fil, liraient et rendraient les mêmes places.
+// L'option ôtée, ou quelqu'un d'autre qui vole aussi : tous oubliés, sans plus rien écrire ; le jeu finit seul ce qu'il a commencé.
+static void vrille_passer(SarCpu *c, uint64_t vm, uint64_t moi) {
+    uint64_t fiche = 0;
+    if (!atomic_load(&g_vrilles_n) || !objet_lie(c, vm, moi, 0xa0, &fiche) || fiche != atomic_load(&g_etat_joueur)) return;   // comme avant_vol
     const int permis = reglage(R_VRILLE) && g_vrille_sure && !a_plusieurs(maintenant_ms());
     for (int i = 0; i < VRILLES; i++) {
         Vrille v;

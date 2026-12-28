@@ -136,10 +136,12 @@ Fighter spin-outs (`vrille.h`):
   the game's two values rolls which way is checked on the first fighter that falls: the mod watches its entity turn, and if the
   other wing went down it turns the rule around, for that ship at once and for every later one. A line in the log says which.
 - the fighters of the scripts `wolf` and `kt_enemy` sometimes burst the moment they are shot down: those get a short fall first.
+- the ships that fall are followed at each step of the player's own ship, kill cam or not, and at no other vehicle's step.
 - the smoke is the game's own, as for Star Wolf: the mod ties it to the wing, and lets go when the ship is gone.
 - "Wings come off" shrinks the bone of that wing to nothing on the ship's animated model, the way the game hides parts of
   Andross. Only the three-winged fighter is known to have such bones; `RECOMP_EXTRAS_WINGS=all` tries it on every fighter, to find
-  the others in test flights.
+  the others in test flights. The model is the animated one nearest to the ship, within 60 units; should the game hold more of
+  them than the mod's list (4096), none is taken rather than another ship's, and the log says so.
 - which enemies are ordinary fighters is a list: by kind for those on rails, the others of the script `wolf` in Fortuna, Bolse and
   Sector Z, and the enemy side in Katina. With `RECOMP_EXTRAS_LOG=1`, each hit of the player on one of them is written to the log,
   and each kind that is not in the list, once. Nothing happens while someone on another machine flies too.

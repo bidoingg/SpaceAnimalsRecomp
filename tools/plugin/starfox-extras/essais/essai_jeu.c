@@ -1789,7 +1789,7 @@ static void essai_bruit(void) {
 }
 
 int main(int n, char **v) {
-    g_dossier = n > 1 ? v[1] : NULL;
+    g_dossier = n > 1 && *v[1] ? v[1] : NULL;   // « "" 2 » : un quart des essais, sans images
     g_mem = mmap(NULL, MAIN_TAILLE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     g_ents = calloc(NB, 0xb8), g_comps = calloc(NB, 0x58), g_liens = calloc(NB, 16), g_moteur = calloc(1, 0x200), g_appli = calloc(1, 0x2000), g_vm = calloc(1, 0x100);
     for (int f = 0; f < F_NB; f++) memcpy(g_mem + kFonctions[f].adresse, kFonctions[f].debut, 16);
