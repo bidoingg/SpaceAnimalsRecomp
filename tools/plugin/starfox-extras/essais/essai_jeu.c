@@ -28,7 +28,7 @@ static int g_autrui;                  // le réticule qui passe est celui d'un j
 static float g_camera_lacet;
 static float g_vregs[32][4];
 static uint32_t g_mots_tires;
-static struct { uint64_t adresse; SarGuestFn fn; } g_rempl[32];
+static struct { uint64_t adresse; SarGuestFn fn; } g_rempl[48];
 static int g_nrempl;
 static SarPadFn g_filtre;
 static void (*g_image[4])(SarCpu *, uint64_t, void *);
@@ -204,7 +204,10 @@ static uint64_t vivant(uint64_t v) {
 static const struct { uint32_t cle, ou; uint8_t type, n; } kEcrits[] = {   // les propriétés que le greffon écrit
     {0xa0e837, 0x120, 5, 8}, {0xa0e036, 0x118, 5, 8}, {0x240a80f, 0xe0, 0x12, 24}, {0x601c07, 0x54, 3, 1}, {0xc0a016, 0xd8, 6, 12}, {0x602510, 0x5d, 3, 1}, {0x201004, 0x48, 1, 4},
     {0x231056, 0x348, 1, 4}, {0x202409, 0x5c, 1, 4}, {0x22f44f, 0x32c, 1, 4}, {0x24c0b8, 0x4f8, 1, 4}, {0x24c4b9, 0x4fc, 1, 4}, {0x8458a2, 0x490, 4, 4},   // casse
-    {0x2400801, 0x40, 0x12, 24}, {0x800000, 0x38, 4, 4}, {0xc02003, 0x200, 6, 12}};
+    {0x2400801, 0x40, 0x12, 24}, {0x800000, 0x38, 4, 4}, {0xc02003, 0x200, 6, 12},
+    {0x609d2b, 0xd5, 3, 1}, {0x60a02e, 0xd8, 3, 1}, {0x60a735, 0xdf, 3, 1}};   // film
+static struct { uint64_t ou; uint8_t oui; } g_attend[64];   // les booléens écrits par un script pour un autre : comme dans le jeu, vus à la phase suivante
+static int g_differe, g_nattend;
 static int (*g_autre_appel)(SarCpu *, uint64_t);   // les fonctions que seul un autre programme d'essai connaît
 static uint32_t champ_ecrit(uint64_t cle) {
     for (size_t i = 0; i < sizeof kEcrits / sizeof *kEcrits; i++)
@@ -272,7 +275,7 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         g_recherches++;
         const uint32_t veut = EC(a0 + 0x18, uint32_t);
         VOIR((!EC(a0, uint64_t) || EC(a0, uint64_t) == adr(g_vm)) && EC(a0 + 8, uint64_t) == adr(g_moteur) && (veut != 0x8bea816f || !strcmp((char *)(uintptr_t)EC(a0 + 0x10, uint64_t), "enemy_base.vscript")), "requête %x : %llx %llx « %.20s »", veut, (unsigned long long)EC(a0, uint64_t), (unsigned long long)EC(a0 + 8, uint64_t), (char *)(uintptr_t)EC(a0 + 0x10, uint64_t));
-        VOIR(veut == 0x8bea816f || veut == 0xfcf971ba || veut == 0x1efc502d || veut == 0x2adc600c, "requête d'un type inconnu : %x", veut);
+        VOIR(veut == 0x8bea816f || veut == 0xfcf971ba || veut == 0x1efc502d || veut == 0x2adc600c || veut == TYPE_JAUGES || veut == TYPE_FLOU, "requête d'un type inconnu : %x", veut);
         for (int j = 0; j < g_ncomps; j++) {
             const uint64_t fi = adr(g_comps + 0x58 * j), o = EC(fi, uint64_t);
             const uint64_t t = EC(o, uint64_t), l = EC(t + 0x128, uint64_t);
@@ -289,9 +292,11 @@ static uint64_t f_call(SarCpu *c, uint64_t fn, int n, ...) {
         VOIR(o && e != UINT32_MAX && a0 == adr(g_vm), "écriture de %llx", (unsigned long long)c->x[3]);
         if (o && e != UINT32_MAX) {
             VOIR(EC(c->x[4] + 16, uint8_t) == kEcrits[e].type, "type %d écrit dans %x", EC(c->x[4] + 16, uint8_t), kEcrits[e].cle);
-            memcpy((void *)(uintptr_t)(o + kEcrits[e].ou), (void *)(uintptr_t)c->x[4], kEcrits[e].n);
+            if (g_differe && kEcrits[e].type == 3 && g_nattend < 64) {
+                g_attend[g_nattend].ou = o + kEcrits[e].ou, g_attend[g_nattend++].oui = EC(c->x[4], uint8_t);
+            } else memcpy((void *)(uintptr_t)(o + kEcrits[e].ou), (void *)(uintptr_t)c->x[4], kEcrits[e].n);
         }
-    } else if (f == kFonctions[F_EVENEMENT].adresse) {
+    } else if (f == kFonctions[F_EVENEMENT].adresse && EC(a1, uint64_t) != g_main + CACHER_JAUGES) {
         const uint64_t v = vivant(a1 + 24), l = EC(a1 + 48, uint64_t);
         VOIR(a0 == adr(g_vm) && EC(a1 + 16, uint8_t) == 0xf && !strcmp((char *)(uintptr_t)EC(a1, uint64_t), "show_panel") && EC(a1 + 40, uint8_t) == 0x12 && v &&
              EC(a1 + 64, uint8_t) == 0x15 && EC(l + 8, int32_t) == 1 && EC(l + 12, int32_t) == -16 && EC(a1 + 88, uint8_t) == 3 && !EC(a1 + 72, uint8_t), "événement mal fait");
@@ -435,7 +440,9 @@ static void original_vol(SarCpu *c) {
 }
 static float g_stick[2];
 static int g_genre = F_VOL_ARWING;
+static void (*g_autre_etape)(void);   // celle d'un autre programme d'essai, qui a plus de choses à faire passer
 static void etape(void) {   // une étape du jeu : les commandes, le vaisseau, le réticule
+    if (g_autre_etape) { g_autre_etape(); return; }
     for (int i = 0; i < 2 && !g_pause; i++) {
         float *m = &EC(g_entree_o + 0x118 + 4 * i, float);
         *m += 0.2f * (g_stick[i] - *m);

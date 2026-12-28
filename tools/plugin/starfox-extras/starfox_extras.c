@@ -5,21 +5,22 @@
 //   - propulsion, frein, demi-tour et looping sur le stick droit ;
 //   - courbe du stick gauche ;
 //   - verrouillage d'une cible ou d'une partie d'un boss, que le vaisseau et les tirs suivent (combat.h, cibles.h, visee.h) ;
-//   - ralenti ;
+//   - ralenti ; parfois, un film de l'ennemi abattu au ralenti (film.h, prises.h) ;
 //   - vue intérieure de l'Arwing : ses écrans montrent de vraies valeurs, un viseur montre la cible (cockpit.h, tableau.h) ;
 //   - icônes des boutons d'après la manette : PlayStation, Xbox ou Switch (icones.h) ;
 //   - chronomètre de mission, cinématiques sans bandes noires, menu des développeurs.
 //
 //   gcc -std=c11 -O2 -Wall -Wextra -Wno-missing-field-initializers -shared -I recomp/runtime
 //       -o starfox-extras.dll tools/plugin/starfox-extras/starfox_extras.c      (Linux : -fPIC, -lm, libstarfox-extras.so)
-// à placer dans mods/starfox-extras/plugin/, avec mod.json dans mods/starfox-extras/ (voir README.md).
+// à placer dans mods/starfox-extras/plugin/, avec mod.json et hooks.txt dans mods/starfox-extras/ (voir README.md).
 //
-// Tout ce qui touche au jeu passe par des gestionnaires de ses scripts, appelés par pointeur : aucun hooks.txt, donc
-// aucune reconstruction. Les adresses sont celles du build a7730d0f (mise à jour 1.2.0 du jeu, « 2.0.0 » pour l'API) ;
+// Tout ce qui touche au jeu passe par des gestionnaires de ses scripts, appelés par pointeur : aucune reconstruction, sauf pour
+// les effets au ralenti (sur_effets, hooks.txt), qui s'en passent sinon. Les adresses sont celles du build a7730d0f (mise à jour 1.2.0 du jeu, « 2.0.0 » pour l'API) ;
 // le début de chaque fonction est comparé avant tout remplacement, et un écart retire la seule option concernée.
 //
 // RECOMP_EXTRAS_LOG=1 : réticule, coups au but, ennemis abattus, cibles, tirs et ralenti dans le journal (essais).
 // RECOMP_EXTRAS_COCKPIT=n : ce que la vue intérieure laisse de côté (essais ; 1 les panneaux du jeu, 2 ses écrans, 4 sa caméra).
+// RECOMP_EXTRAS_FILM=n : ce que le film laisse de côté (essais ; voir SANS_ARRET et la suite, dans film.h).
 // RECOMP_EXTRAS_PLAYER=1 : le stick gauche est poussé vers la cible verrouillée, comme par un joueur (essais sans personne).
 // RECOMP_EXTRAS_DELAY=ms : le retard de l'image sur le jeu, pour poser les marques (essais ; 16 sinon).
 #include "icones.h"
@@ -50,6 +51,7 @@ enum {
     R_RALENTI, R_BOUTON_RALENTI, R_VITESSE, R_DUREE, R_RECHARGE,       // ralenti
     R_COCKPIT, R_HAUSSE, R_EPURE, R_VISEUR, R_INTERIEUR,               // vue intérieure
     R_CASSE, R_AILE, R_MOTEUR, R_VIRAGE,                               // parties à casser
+    R_FILM, R_FILM_STYLE, R_FILM_LONG, R_FILM_FLOU,                    // film d'un ennemi abattu
     R_NB
 };
 static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
@@ -73,6 +75,8 @@ static const struct { const char *cle; int defaut, max; } kReglages[R_NB] = {
     [R_INTERIEUR] = {"cockpit_interior", 0, 1},
     [R_CASSE] = {"breakable_parts", 0, 2},     [R_AILE] = {"wing_hits", 3, 8},
     [R_MOTEUR] = {"engine_damage", 150, 400},  [R_VIRAGE] = {"wing_turn_loss", 40, 80},
+    [R_FILM] = {"kill_cam", 0, 3},             [R_FILM_STYLE] = {"kill_cam_style", 0, 2},
+    [R_FILM_LONG] = {"kill_cam_length", 1, 2}, [R_FILM_FLOU] = {"kill_cam_blur", 1, 1},
 };
 static atomic_int g_reglage[R_NB];
 
@@ -279,7 +283,10 @@ enum {
     F_VARIABLE = F_FIN_VUE, F_EFFETS,                                            // ralenti
     F_CAMERA, F_MODELES, F_LAMPES, F_CORPS,                                      // cockpit : gestionnaires remplacés
     F_LUMIERE, F_SANS_LUMIERE, F_LUMIERE_CORPS, F_SANS_LUMIERE_CORPS, F_EVENEMENT,   // cockpit : fonctions des scripts, puis du moteur, appelées
-    F_LOUP, F_FUMEE, F_NB                                                        // casse : gestionnaire remplacé, fonction d'un script appelée
+    F_LOUP, F_FUMEE,                                                             // casse : gestionnaire remplacé, fonction d'un script appelée
+    F_VUE, F_PROJECTION,                                                         // film : fonctions du moteur appelées
+    F_PROJECTILE, F_TOURNER,                                                     // film : gestionnaire remplacé, fonction du moteur appelée (facultatif)
+    F_CMD_DEBUT, F_CMD_OEIL, F_CMD_NET, F_CMD_ELAN, F_CMD_FIN, F_NB              // film : les effets sur l'image (facultatif)
 };
 static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_COUP] = {0x91f790, {0xd503237f, 0xd10303ff, 0xa90a7bfd, 0xa90b4ff4}},       // global_mission_state, « shot_hit »
@@ -326,10 +333,19 @@ static const struct { uint32_t adresse, debut[4]; } kFonctions[F_NB] = {
     [F_EVENEMENT] = {0xb72fbc0, {0xd503237f, 0xd10183ff, 0xa9037bfd, 0xa90457f6}},  // component.queue_event
     [F_LOUP] = {0x2bb03c0, {0xd503237f, 0x6db92beb, 0x6d0123e9, 0xa9027bfd}},      // wolf, tick
     [F_FUMEE] = {0x2ba1820, {0xd503237f, 0xa9bc7bfd, 0xf9000bfc, 0xa90257f6}},     // wolf, begin_smoke_trail
+    [F_VUE] = {0xb4b5060, {0xd503237f, 0x6db733ed, 0x6d012beb, 0x6d0223e9}},       // camera.update_view
+    [F_PROJECTION] = {0xb4b4480, {0xd503237f, 0x6db733ed, 0x6d012beb, 0x6d0223e9}},   // camera.update_projection
+    [F_PROJECTILE] = {0x9898340, {0xd503237f, 0xd101c3ff, 0xa9057bfd, 0xa9064ff4}},   // laser_projectile, tick
+    [F_TOURNER] = {0xb4e1480, {0xd503237f, 0xd10283ff, 0x6d062beb, 0x6d0723e9}},   // entity.set_world_rotation_quaternion
+    [F_CMD_DEBUT] = {0xb4bdc80, {0xd503237f, 0xa9bc7bfd, 0xa9015ff8, 0xa90257f6}}, // draw.cmdlist_begin
+    [F_CMD_OEIL] = {0xb4bf110, {0xf9401808, 0x52818f49, 0x72a010c9, 0xf94d7908}},  // draw.drawcall3d_camera_mask
+    [F_CMD_NET] = {0xb4d4a90, {0xd503237f, 0xd10303ff, 0xfd0033ea, 0x6d06a3e9}},   // draw.postprocessing_dof
+    [F_CMD_ELAN] = {0xb4d2440, {0xd503237f, 0xd102c3ff, 0x6d052beb, 0x6d0623e9}},  // draw.postprocessing_radial_blur
+    [F_CMD_FIN] = {0xb4bddd0, {0xb40006a1, 0xd503237f, 0xa9be7bfd, 0xa9014ff4}},   // draw.cmdlist_end
 };
 // Les propriétés lues : leur nom dans main, et la clé que le compilateur du jeu y associe
 enum { P_ENNEMIS, P_VAISSEAU, P_MOUVEMENT, P_CAMERA, P_CIBLE, P_STICK, P_STICK_AJUSTE, P_VISIBLE, P_PIVOT, P_A_PIVOT, P_NIVEAU, P_OEIL, P_OEIL_Q,
-       P_VIE, P_ETAT, P_TEMPS1, P_FIGURE, P_FAISCEAU, P_VIRAGE, P_SUIT, P_MINUTERIE, P_POSITION };
+       P_VIE, P_ETAT, P_TEMPS1, P_FIGURE, P_FAISCEAU, P_VIRAGE, P_SUIT, P_MINUTERIE, P_POSITION, P_INTOUCHABLE, P_RETICULE_VU };
 static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_ENNEMIS] = {0xc0520d7, 0x20340d},      // enemies_killed (entier)
     [P_VAISSEAU] = {0xc1e665e, 0x240680b},    // vehicle_state (composant)
@@ -358,6 +374,9 @@ static const struct { uint32_t nom, cle; } kProprietes[] = {
     [P_SUIT] = {0xc121516, 0x2400801},        // follow_transform (composant, +0x40)
     [P_MINUTERIE] = {0xc121516, 0x800000},    // destroy_timer (réel, +0x38)
     [P_POSITION] = {0xc121516, 0xc02003},     // position (vec3)
+    // de l'état du vaisseau du joueur, le temps d'un film (film.h) ; et P_CAMERA, écrite aussi :
+    [P_INTOUCHABLE] = {0xc121516, 0x609d2b},  // invincibility (booléen, +0xd5)
+    [P_RETICULE_VU] = {0xc121516, 0x60a02e},  // target_reticle_visible (booléen, +0xd8)
 };
 enum { VARIABLE_VITESSE = 0xc1a6953, TYPE_ENNEMI = 0xc1bb2d2 };   // « sim.speed_factor », « enemy_base.vscript »
 static uint64_t g_main;
@@ -538,6 +557,7 @@ static void sur_souris(SarCpu *c) {
 #include "tableau.h"
 #include "cockpit.h"
 #include "casse.h"
+#include "film.h"
 
 // Par-dessus l'image du jeu, pour chaque image présentée : le ralenti, la cible, et le marqueur sur le réticule.
 static void dessiner(const SarHudCanvas *c, void *user) {
@@ -549,6 +569,7 @@ static void dessiner(const SarHudCanvas *c, void *user) {
     LIRE(m, g_montre);
     if (c->height > 1) atomic_store(&g_rapport, (int)(c->width / c->height * 1000));
     Toile toile = {convexe_hud, c};
+    film_dessiner(c, &toile, ns);
     const int vol = s.pilote && frais(ns, s.ns);
     const Endroit r = suite_lire(&s.reticule, ns);
     const int vu = vol && r.dedans;
@@ -577,11 +598,13 @@ static void sur_reticule(SarCpu *c) {
     uint64_t garde[31], fiche = 0;
     memcpy(garde, c->x, sizeof garde);
     int mouvement, camera;
-    const int pilote = il_pilote(c, vm, moi, &mouvement, &camera, &fiche);
+    int pilote = il_pilote(c, vm, moi, &mouvement, &camera, &fiche);
     const uint64_t ns = maintenant_ns(), t = ns / 1000000u, params = lire64(moi + 0x30);
     static uint64_t le_sien;   // un seul réticule compte : celui du premier joueur de cette machine qui vole
-    if (pilote && le_sien != moi && !en_vol(t)) le_sien = moi;
+    if ((pilote || film_a_lui(fiche)) && le_sien != moi && !en_vol(t) && !film_tient(ns)) le_sien = moi;
     if (le_sien == moi) {
+        g_etape++;
+        if (film_etape(c, vm, moi, pilote, fiche, ns)) pilote = 0;   // film : le vaisseau attend
         V3 pres = {0}, loin = {0};
         float ecran[3] = {0};
         const int bons = pilote && params && monde(c, vm, moi, params + 0x30, &pres) && monde(c, vm, moi, params + 0x48, &loin);
@@ -864,7 +887,8 @@ static void prendre_bouton(SarPad *p, uint64_t bouton, int vol, int *pris) {
 
 // (essais) RECOMP_EXTRAS_SET="78:cockpit_height=2,96:cockpit_clean=1" : des options changées en vol, sans rien écrire dans les
 // réglages gardés. Les secondes sont celles de RECOMP_KEY_SCRIPT, depuis la première lecture des entrées. En plus des options :
-// « without » (RECOMP_EXTRAS_COCKPIT), « delay » (RECOMP_EXTRAS_DELAY) et « level » (le niveau de détail de l'intérieur détaillé).
+// « without » (RECOMP_EXTRAS_COCKPIT), « delay » (RECOMP_EXTRAS_DELAY), « level » (le niveau de détail de l'intérieur détaillé), « film_without »
+// (RECOMP_EXTRAS_FILM) et ce que valent les effets du film.
 static const char *g_plan;
 static void suivre_plan(uint64_t t) {
     static uint64_t debut;
@@ -882,6 +906,11 @@ static void suivre_plan(uint64_t t) {
             int fait = 1;
             if (!strcmp(cle, "without")) g_sans = n;
             else if (!strcmp(cle, "level")) g_niveau = n;
+            else if (!strcmp(cle, "film_without")) g_film_sans = n;
+            else if (!strcmp(cle, "film_lens")) g_film_lentille = n;
+            else if (!strcmp(cle, "film_soft")) g_film_flou = n;
+            else if (!strcmp(cle, "film_rush")) g_film_elan = n;
+            else if (!strcmp(cle, "film_away")) g_prise_recul = n >= 40 && n <= 300 ? n : 100;
             else if (!strcmp(cle, "delay")) g_retard_image = (int64_t)borne((float)n, 0, 60) * 1000000;
             else {
                 fait = 0;
@@ -902,7 +931,7 @@ static void filtre(SarPad *p, void *user) {
     static int etat;            // tir rapide : 0 bouton relâché, 1 il tire, 2 retenu jusqu'au relâchement
     const uint64_t t = maintenant_ms();
     suivre_plan(t);
-    const int vol = en_vol(t), souris = a_la_souris();
+    const int film = film_tient(maintenant_ns()), vol = en_vol(t) && !film, souris = a_la_souris();   // film : il ne vole pas
     // Le temps du jeu, pour ce qui se compte dans le sien : au ralenti, il avance moins vite que celui-ci.
     static uint64_t avant_t;
     static double jeu;
@@ -914,7 +943,7 @@ static void filtre(SarPad *p, void *user) {
     const uint64_t bas = p->buttons & 0xFFFF, neufs = bas & ~bas_avant;   // neufs : ceux qui viennent d'être appuyés
     for (int b = 0; b < 16; b++) {
         if (neufs & B(b)) jusqu[b] = t + (uint64_t)(22 / f);
-        else if (!(bas & B(b)) && vol && f < 0.95 && t < jusqu[b]) p->buttons |= B(b);
+        else if (!(bas & B(b)) && (vol || (film && b == SAR_PAD_PLUS)) && f < 0.95 && t < jusqu[b]) p->buttons |= B(b);   // (d'un film, seule la pause est au jeu)
     }
     bas_avant = bas;
 
@@ -951,7 +980,9 @@ static void filtre(SarPad *p, void *user) {
     if (bv == bouton) bv = 0;
     if (br == bouton || br == bv) br = 0;
     const int clic = (bas & (bv | br) & B(SAR_PAD_STICK_R)) != 0;
-    prendre_bouton(p, bv, vol, &pris_v), prendre_bouton(p, br, vol, &pris_r);
+    prendre_bouton(p, bv, vol || film, &pris_v), prendre_bouton(p, br, vol || film, &pris_r);
+    film_boutons(p, film, bas, neufs, souris ? B(SAR_PAD_R) | B(SAR_PAD_ZR) : bouton | B(SAR_PAD_A), bv | br);   // à la souris, le jeu tire de ceux-là, et A est une bombe
+    if (film) p->buttons &= ~bouton;   // le tir rapide attend aussi : son bouton ne fait pas non plus ce qu'il fait dans le jeu (ZR : une vrille)
     // Un appui compte à l'instant où il commence, en vol. Tenu, le bouton le reste pendant une pause ou un à-coup du jeu : la
     // cible attend.
     if (mode != 2 || !bv) atomic_store(&g_verrou_mis, 0);   // (sans bouton, rien ne l'ôterait)
@@ -1030,7 +1061,7 @@ static void creer_sons(void) {
         son_abattu(s, k);
         g_son_abattu[k] = hud->sound_create(s, SON_ABATTU_N, 1);
     }
-    static float v[SONS_HZ * 520 / 1000];
+    static float v[SON_VISEE_N];
     for (int k = 0; k < SONS_VISEE; k++) {
         son_visee(v, k);
         g_son_visee[k] = hud->sound_create(v, (uint32_t)kSonsVisee[k], 1);
@@ -1170,8 +1201,36 @@ static void options_casse(const SarUiBuilder *b) {
     b->disabled(b, 0);
 }
 
+static void options_film(const SarUiBuilder *b) {
+    static const char *const quand[] = {"Off", "Sometimes", "Often", "Every kill"};
+    static const char *const styles[] = {"Mixed", "Follow the shot", "At the enemy"};
+    static const char *const longueurs[] = {"Short", "Normal", "Long"};
+    const int jeu = ui->host == SAR_UI_HOST_GAME;
+    b->section(b, "Kill cam");
+    if (jeu && !g_film_sur) b->text(b, SAR_UI_TONE_WARN, "Not available: something in this version of the game is not where it should be. The log says what.");
+    else if (jeu && !hud) b->text(b, SAR_UI_TONE_WARN, "Not available in this build of the game: see the top of this page.");
+    b->disabled(b, !reglage(R_RALENTI));
+    choix(b, R_FILM, "Kill cam", "When you shoot an enemy down in slow motion, another camera shows it, slower still. Your ship waits where it is and nothing can hurt it, until a second after you are back. "
+          "Press any button other than fire to skip it. Arwing only; Star Wolf's ships always get one, bosses never.", quand);
+    if (reglage(R_FILM) && !reglage(R_RALENTI)) b->text(b, SAR_UI_TONE_WARN, "Slow motion is off, above: the kill cam only plays in slow motion.");
+    b->disabled(b, !reglage(R_RALENTI) || !reglage(R_FILM));
+    choix(b, R_FILM_STYLE, "Camera", "Follow the shot: it rides behind your laser to the enemy. That needs Target lock, above, and some distance; it waits at the enemy otherwise.", styles);
+    choix(b, R_FILM_LONG, "Length", "Up to about five seconds with the way back; short ones last two.", longueurs);
+    bascule(b, R_FILM_FLOU, "Blurred background", "Keeps only the enemy in focus.");
+    b->disabled(b, 0);
+}
+
 static void options(const SarUiBuilder *b, void *user) {
     (void)user;
+    // Le moteur d'origine, sans l'extension « hud » : une mise à jour du lanceur l'a remis à la place de celui avec lequel le mod a été
+    // installé (vu le 28 décembre : le film d'un tir réussi ne venait jamais). Rien de ce que le mod dessine ou fait entendre ne marche
+    // alors, et seul le journal le disait.
+    if (ui->host == SAR_UI_HOST_GAME && !hud) {
+        b->section(b, "Part of this mod is off");
+        b->text(b, SAR_UI_TONE_WARN, "This build of the game lacks the engine support this mod was installed with: the launcher probably updated the game and put the standard engine back. "
+                                     "Until that support is restored, nothing this mod draws on screen or plays works: no hit marker, target marks, slow motion gauge, sounds, "
+                                     "controller kick, matching button icons, mission timer or kill cam. Aiming help and slow motion themselves still work.");
+    }
     b->section(b, "Hit markers");
     bascule(b, R_MARQUEUR, "Hit marker", "Flashes a mark on the reticle when one of your shots does damage.");
     static const char *const styles[] = {"Arwing wings", "Lock-on corners", "Classic X"};
@@ -1207,6 +1266,7 @@ static void options(const SarUiBuilder *b, void *user) {
     choix(b, R_COURBE, "Left stick curve", "Precise: finer aim near the center. Linear: even all the way. Lively: turns harder with less movement. All reach full speed at the edge.", courbes);
 
     options_combat(b);
+    options_film(b);
     options_casse(b);
     options_cockpit(b);
 
@@ -1294,7 +1354,7 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     for (int f = F_RAYON; f < F_FIN_VUE; f++) g_regarde = g_regarde && intacte(f);
     const int vecteurs = a->size >= offsetof(SarPluginApi, vreg_set) + sizeof a->vreg_set && a->vreg_get && a->vreg_set;
     g_ralenti_sur = reticule && vecteurs && texte_intact(VARIABLE_VITESSE, "sim.speed_factor") && intacte(F_VARIABLE) && a->on_guest_frame(sur_presentation, NULL);
-    const int effets = g_ralenti_sur && a->is_hooked(fonction(F_EFFETS)) && intacte(F_EFFETS) && a->override_address(fonction(F_EFFETS), sur_effets);
+    const int effets = g_effets_surs = g_ralenti_sur && a->is_hooked(fonction(F_EFFETS)) && intacte(F_EFFETS) && a->override_address(fonction(F_EFFETS), sur_effets);
     // la vue intérieure : sans l'une de ces fonctions, le reste marche encore
     const char *sans = a->cfg_get("RECOMP_EXTRAS_COCKPIT");
     g_sans = sans && *sans ? atoi(sans) : 0;
@@ -1306,15 +1366,23 @@ SAR_PLUGIN_EXPORT int sar_plugin_init(const SarPluginApi *a, uint32_t version, c
     g_modeles_surs = modeles && a->override_address(fonction(F_LAMPES), sur_lampes) && a->override_address(fonction(F_CORPS), sur_corps) && a->override_address(fonction(F_MODELES), sur_modeles);
     g_loup_sur = visee && intacte(F_LOUP) && a->override_address(fonction(F_LOUP), sur_loup);
     g_fumee_sure = g_loup_sur && intacte(F_FUMEE) && texte_intact(NOM_TRAINEE, "enemy_smoke_trail.vscript");
+    // le film : sans le tir ou les effets, il marche encore
+    const char *sans_film = a->cfg_get("RECOMP_EXTRAS_FILM");
+    g_film_sans = sans_film && *sans_film ? atoi(sans_film) : 0;
+    g_film_sur = camera && g_ralenti_sur && intacte(F_VUE) && intacte(F_PROJECTION) && intacte(F_EVENEMENT) && texte_intact(NOM_JAUGES, "hud_root_controller.vscript") &&
+                 texte_intact(CACHER_JAUGES, "handle_signal_hide_full_hud");
+    g_film_flou_sur = g_film_sur && texte_intact(NOM_FLOU, "arwing_custom_radial_blur.vscript");
+    for (int f = F_CMD_DEBUT; f <= F_CMD_FIN; f++) g_film_flou_sur = g_film_flou_sur && intacte(f);
+    g_film_tir_sur = g_film_sur && intacte(F_TOURNER) && intacte(F_PROJECTILE) && a->override_address(fonction(F_PROJECTILE), sur_projectile);
     a->log("ready: hits %d, reticle and controls %d, kills %d, developer menu %d (%s), mouse controls %s, button icons %d, targeting %d, "
-           "slow motion %d (effects %d), cockpit models %d camera %d panels %d, breakable parts %d (smoke %d)", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
-           g_ralenti_sur, effets, g_modeles_surs, camera, g_panneaux_surs, g_loup_sur, g_fumee_sure);
+           "slow motion %d (effects %d), cockpit models %d camera %d panels %d, breakable parts %d (smoke %d), kill cam %d (shots %d, blur %d)", coups, reticule, touches, dev, reglage(R_DEV) ? "on" : "off", g_souris ? "on" : "off", icones, visee,
+           g_ralenti_sur, effets, g_modeles_surs, camera, g_panneaux_surs, g_loup_sur, g_fumee_sure, g_film_sur, g_film_tir_sur, g_film_flou_sur);
     if (g_trace)
         a->log("settings: lock %d with button %d, steering help %d, bending %d, range %d, parts %d; slow motion %d with button %d, speed %d, length %d, refill %d; rapid fire %d; "
                "cockpit screens %d, height %d, clean %d, targeting %d, interior %d, without %d; breakable parts %d, wing hits %d, engine damage %d, turning lost %d; "
-               "picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
+               "kill cam %d, style %d, length %d, blur %d, without %d; picture delay %d ms", reglage(R_VERROU), reglage(R_BOUTON_VERROU), reglage(R_SUIVI), reglage(R_FLECHIR), reglage(R_PORTEE), reglage(R_PARTIES), reglage(R_RALENTI),
                reglage(R_BOUTON_RALENTI), reglage(R_VITESSE), reglage(R_DUREE), reglage(R_RECHARGE), reglage(R_TIR), reglage(R_COCKPIT), reglage(R_HAUSSE), reglage(R_EPURE),
-               reglage(R_VISEUR), reglage(R_INTERIEUR), g_sans, reglage(R_CASSE), reglage(R_AILE), reglage(R_MOTEUR), reglage(R_VIRAGE), (int)(g_retard_image / 1000000));
+               reglage(R_VISEUR), reglage(R_INTERIEUR), g_sans, reglage(R_CASSE), reglage(R_AILE), reglage(R_MOTEUR), reglage(R_VIRAGE), reglage(R_FILM), reglage(R_FILM_STYLE), reglage(R_FILM_LONG), reglage(R_FILM_FLOU), g_film_sans, (int)(g_retard_image / 1000000));
     return 0;
 }
 

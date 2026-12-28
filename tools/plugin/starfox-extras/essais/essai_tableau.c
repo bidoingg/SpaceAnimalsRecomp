@@ -120,9 +120,26 @@ static void essai_places(void) {
         }
 }
 
+// Le bas du viseur reste au-dessus des voyants des bombes, dans les deux intérieurs et à toutes les hauteurs du tableau de bord.
+// Vu en vol, tableau remonté de 0,9 : leur boîtier commence à -0,355 dans le cockpit du jeu, à -0,222 dans celui des cinématiques.
+static void essai_viseur(void) {
+    const SarHudCanvas c = {.width = 1920, .height = 1080};
+    for (int corps = 0; corps < 2; corps++)
+        for (int k = 0; k <= 20; k++) {
+            const Vue v = {{0, 0, 0, 1}, 45, {1, 0, 0.1f * (float)k + 1.3f * (float)corps}, corps};
+            float s[2];
+            const int ok = vers_image(&c, &v, v3(-6.7f, 3.08f, corps ? 14.49f : 15.23f), s);
+            const float voyants = 1 - s[1] / (c.height / 2), bas = bas_du_viseur(&v);
+            VOIR(ok && bas >= -0.34f && bas < 0 && (bas > voyants || voyants > -0.06f), "viseur %d %d : %f, voyants %f", corps, k, bas, voyants);
+            if (k == 9) VOIR(fabsf(voyants - (corps ? -0.222f : -0.355f)) < 0.006f, "voyants %d : %f", corps, voyants);
+            if (k <= 9 && !corps) VOIR(bas < -0.339f, "à sa place d'avant : %f", bas);
+        }
+}
+
 int main(int n, char **a) {
     g_dossier = n > 1 ? a[1] : NULL;
     essai_places();
+    essai_viseur();
     static const struct { const char *nom; float l, h; } vues[] = {{"large", 3440, 1440}, {"tele", 3840, 2160}, {"deck", 1280, 720}};   // (le Deck : l'image du jeu y est en 16:9)
     static const Vue places[] = {{{0, 0, 0, 1}, 45, {1, 0, 0}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 0.9f}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 1.3f}, 0}, {{0, 0, 0, 1}, 45, {1, 0, 2.2f}, 1}};
     static const char *const noms[] = {"jeu", "remonte", "haut", "corps"};

@@ -327,7 +327,7 @@ static void cockpit_etape(SarCpu *c, uint64_t vm, uint64_t moi, int pilote, uint
     // Les panneaux du jeu reviennent dès que l'on voit du dehors ; sauf quand il cache lui-même ses jauges, par la même fonction :
     // une caméra forcée vers un boss, une cinématique, ou ce qui les cache toutes. Il les remontre ensuite, ou nous.
     if (ecrans) caches = 1 << 6 | 1 << 8 | (reglage(R_EPURE) ? 1 << 0 : 0);
-    else if (caches) {
+    else if (caches && !film_tient(ns)) {   // (un film les a cachées toutes, et va rendre cette vue)
         const uint64_t lui = bonne(fiche) ? objet_de(fiche, lire_i(fiche + 0x40)) : 0, v = lui ? objet_lie(c, vm, moi, 0x50, NULL) : 0;
         const int option = cockpit_voulu() && reglage(R_COCKPIT) && !a_plusieurs(ns / 1000000u);
         if (!option || (lui && !(lire_o(lui + 0xdf) & 1 || lire_i(lui + 0x38) == 7 || (v && lire_o(v + 0x218) & 1)))) caches = 0;
@@ -548,6 +548,7 @@ static void dessiner_de_pres(SarCpu *c, uint64_t vm, uint64_t moi) {
     api->call_original(c);
     memcpy(sar_guest_ptr(moi + 0x4c), plans, sizeof plans), *siens = avant;
 }
+static void film_filmer(SarCpu *c, uint64_t vm, uint64_t moi);   // film.h
 // La caméra du jeu se dessine (local_projection_camera, draw) : sa place exacte, secousses comprises, remplace celle du script.
 static void sur_camera(SarCpu *c) {
     uint64_t vm, camera, garde[31];
@@ -601,6 +602,10 @@ static void sur_camera(SarCpu *c) {
     }
     if (moi && atomic_load(&g_fiche_corps) && atomic_load(&g_lentille) == jeton(lire64(moi + 8))) dessiner_de_pres(c, vm, moi);
     else api->call_original(c);
+    if (!moi || !film_tient(maintenant_ns())) return;
+    memcpy(garde, c->x, sizeof garde);
+    film_filmer(c, vm, moi);
+    memcpy(c->x, garde, sizeof garde);
 }
 // La place à montrer maintenant. Les valeurs d'une étape décrivent l'état qui la suit, et l'image a une étape de retard, plus le
 // temps de la fabriquer : elle glisse de l'avant-dernière à la dernière (voir suite_lire, qui décrit l'état d'avant), ou entre
